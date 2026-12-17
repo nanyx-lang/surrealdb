@@ -1,0 +1,219 @@
+--| A client for SurrealDB, written over the `Http` context a host provides, so it runs under any
+  host that provides it: the console host and the HTTP host under `nanyx run`. It speaks
+  SurrealDB's RPC protocol over HTTP, with JSON.
+
+  [`at`] names a server, a namespace and a database, and [`signin`] signs in, giving a client that
+  carries the token SurrealDB gave back. [`query`] runs SurrealQL, with variables given as a
+  record, and gives what each statement gave; [`queryAs`] reads what the last one gave into a type
+  of your own. [`version`] asks the server's version. Each gives its answer, or why there is none
+  as a [`SurrealError`], and none of them crashes the program.
+
+  Over HTTP each request is answered on its own: nothing a statement such as `USE` or `LET`
+  changes lasts past the query it is in, and a transaction is one query, `BEGIN; ...; COMMIT`.
+export module surreal
+
+export rpc (Statement)
+
+import (
+  nanyx/async as (Async)
+  nanyx.http/client as http & (Http, HttpError)
+  nanyx.http/request as (Request)
+  nanyx.json/json as json & (Json)
+  rpc as rpc & (Answer, Statement)
+)
+
+--| A SurrealDB server, the namespace and database it uses, and the token it signed in with, if
+  any. [`at`] makes one and [`signin`] signs it in. It holds no connection: each call is a request
+  of its own.
+export type Client = private (
+  url: string
+  namespace: string
+  database: string
+  token: #some(string) | #none
+)
+
+--| Why a call has no answer: the server couldn't be reached (with what the system said), the URL
+  isn't an absolute `http` or `https` one, no answer came in time, the task was cancelled, the
+  credentials or the token weren't accepted, the query isn't SurrealQL SurrealDB can run (its
+  message says where), another error SurrealDB sent back (its code, kind and message), a statement
+  failed ([`queryAs`] only, with SurrealDB's message), the variables can't be written as JSON, what
+  came back can't be read as the type asked for, or what came back isn't SurrealDB's answer.
+export type SurrealError =
+  | #connectionFailed(string)
+  | #invalidUrl
+  | #timeout
+  | #cancelled
+  | #unauthorized(string)
+  | #invalidQuery(string)
+  | #rpcError(code: int, kind: string, message: string)
+  | #statementFailed(string)
+  | #cannotEncode(string)
+  | #cannotDecode(string)
+  | #malformed(string)
+
+--| The server, namespace and database `client` uses, such as
+  `http://localhost:8000 (shop/orders)`, without its token.
+export def Client.toString: Client -> string = { client ->
+  "{client.url} ({client.namespace}/{client.database})"
+}
+
+--| The code of the error SurrealDB sends back when credentials or a token aren't accepted, or a
+  request that needs them has none.
+def notAllowed: int = -32002
+
+--| A client for the SurrealDB server at `url`, such as `"http://localhost:8000"`, using the
+  namespace and database given next. It isn't signed in: [`signin`] signs it in.
+export def at: string, string, string -> Client = { url, namespace, database ->
+  Client(
+    url = string.removeSuffix(url, "/")
+    namespace = namespace
+    database = database
+    token = #none
+  )
+}
+
+--| `client`, using the token given, such as one an earlier [`signin`] gave, rather than signing in.
+export def withToken: Client, string -> Client = { client, token ->
+  client with (token = #some(token))
+}
+
+--| The token `client` sends, once it has signed in.
+export def token: Client -> #some(string) | #none = { client ->
+  client.token
+}
+
+--| `error`, an `Http` failure, as a [`SurrealError`].
+def fromHttp: HttpError -> SurrealError = {
+  | #timeout -> #timeout
+  | #connectionFailed(message) -> #connectionFailed(message)
+  | #invalidUrl -> #invalidUrl
+  | #cancelled -> #cancelled
+  | #other(message) -> #connectionFailed(message)
+}
+
+--| The headers every request from `client` sends.
+def headersOf: Client -> list((string, string)) = { client ->
+  def fixed = [
+    ("Content-Type", "application/json")
+    ("Accept", "application/json")
+    ("Surreal-NS", client.namespace)
+    ("Surreal-DB", client.database)
+  ]
+
+  match client.token
+    | #some(token) -> [...fixed, ("Authorization", "Bearer {token}")]
+    | #none -> fixed
+}
+
+--| Calls `method` with `params` on `client`'s server, and gives its result.
+def call
+  : [Async, Http] Client, string, list(Json) -> #some(Json) | SurrealError
+  = { client, method, params ->
+    def request =
+      Request.of(#post, "{client.url}/rpc") with (
+        headers = headersOf(client)
+        body = rpc.request(method, params)
+      )
+
+    match http.send(request)
+      | #some(response) ->
+        if response.status == 401
+          then #unauthorized(response.body)
+          else if response.status != 200
+            then #malformed("HTTP {response.status}: {response.body}")
+            else resultOf(rpc.response(response.body))
+      | e -> fromHttp(e)
+  }
+
+--| The result `answer` holds, or the error it says there is.
+def resultOf: Answer -> #some(Json) | SurrealError = {
+  | #result(result) -> #some(result)
+  | #error(code = code, kind = kind, message = message) ->
+    if code == notAllowed
+      then #unauthorized(message)
+      else if kind == "Validation"
+        then #invalidQuery(message)
+        else #rpcError(code = code, kind = kind, message = message)
+  | #malformed(why) -> #malformed(why)
+}
+
+--| Who signs in: a root user, a user of the client's namespace, or a user of its database.
+export type Level = #root | #namespace | #database
+
+--| Signs `client` in as the user named next, with the password after it, at `level`, and gives the
+  client carrying the token SurrealDB gives back, or `#unauthorized` when they aren't accepted.
+export def signin
+  : [Async, Http] Client, Level, string, string -> #some(Client) | SurrealError
+  = { client, level, user, pass ->
+    def credentials = [("user", #string(user)), ("pass", #string(pass))]
+
+    def scope =
+      match level
+        | #root -> []
+        | #namespace -> [("ns", #string(client.namespace))]
+        | #database -> [("ns", #string(client.namespace)), ("db", #string(client.database))]
+
+    match call(client, "signin", [#object([...credentials, ...scope])])
+      | #some(#string(token)) -> #some(withToken(client, token))
+      | #some(#object(members)) ->
+        match json.member(members, "access")
+          | #some(#string(token)) -> #some(withToken(client, token))
+          | _ -> #malformed("signin gave no token")
+      | #some(_) -> #malformed("signin gave no token")
+      | e -> e
+  }
+
+--| The version of the server, such as `"surrealdb-4.1.0"`.
+export def version: [Async, Http] Client -> #some(string) | SurrealError = { client ->
+  match call(client, "version", [])
+    | #some(#string(v)) -> #some(v)
+    | #some(_) -> #malformed("version gave no string")
+    | e -> e
+}
+
+--| `variables` written as JSON, an object, or no object for `()`.
+def variablesOf: [Typed(v)] v -> #some(list(Json)) | SurrealError = { variables ->
+  match json.encodeValue(variables)
+    | #some(#object(members)) -> #some([#object(members)])
+    | #some(#null) -> #some([])
+    | #some(_) -> #cannotEncode("the variables aren't a record")
+    | failure -> #cannotEncode(json.describe(failure))
+}
+
+--| Runs `text`, SurrealQL of one or more statements, with `variables`, a record whose fields it
+  reads as `$name`, or `()` for none, and gives what each statement gave, in order. A statement
+  that fails is `#failed` with SurrealDB's message, so that one statement's failure doesn't hide
+  the others' results. Pass values as variables rather than writing them into the text.
+export def query
+  : [Async, Http, Typed(v)] Client, string, v -> #some(list(Statement)) | SurrealError
+  = { client, text, variables ->
+    match variablesOf(variables)
+      | #some(vars) ->
+        match call(client, "query", [#string(text), ...vars])
+          | #some(result) ->
+            match rpc.statements(result)
+              | #some(statements) -> #some(statements)
+              | #malformed(why) -> #malformed(why)
+          | e -> e
+      | e -> e
+  }
+
+--| Runs `text` with `variables`, as [`query`] does, and reads what its last statement gave into the
+  type given first, as `nanyx.json` reads one: `queryAs(type list(Person), client, "SELECT * FROM
+  person", ())`. When any statement fails, it is `#statementFailed` with the first one's message.
+export def queryAs
+  : [Async, Http, Typed(v)] Type(a), Client, string, v -> #some(a) | SurrealError
+  = { t, client, text, variables ->
+    match query(client, text, variables)
+      | #some(statements) ->
+        match list.find(statements, { s -> s is #failed(_) })
+          | #some(#failed(message)) -> #statementFailed(message)
+          | _ ->
+            match list.last(statements)
+              | #some(#ok(result)) ->
+                match json.decodeValue(t, result)
+                  | #some(x) -> #some(x)
+                  | failure -> #cannotDecode(json.describe(failure))
+              | _ -> #malformed("the query has no statements")
+      | e -> e
+  }

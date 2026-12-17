@@ -1,0 +1,15 @@
+wrong password: There was a problem with authentication
+#some([#ok(#null), #ok(#null), #ok(#null)])
+#some([(born = 1906, name = Grace)])
+#some([(born = 1815, name = Ada), (born = 1906, name = Grace)])
+#some([(born = 1816, name = Ada)])
+#some([(born = 1906, name = Grace)])
+#some(1)
+#ok(#number(1.0))
+#failed(An error occurred: boom)
+#ok(#number(2.0))
+transaction failed: The query was not executed due to a failed transaction
+#some(1)
+invalid query
+#cannotDecode([0]: Expected a whole number, found an object)
+#some(surrealdb-4.1.0)

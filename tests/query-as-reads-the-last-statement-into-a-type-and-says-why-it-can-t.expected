@@ -1,0 +1,6 @@
+#some([(born = 1815, name = Ada)])
+#statementFailed(An error occurred: first)
+#cannotDecode([0].born: Expected a whole number, found a string)
+#malformed(the query has no statements)
+#invalidQuery(Parse error: Unexpected end of file, expected an expression)
+connection failed

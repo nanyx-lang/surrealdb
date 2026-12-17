@@ -1,0 +1,9 @@
+{"id":1,"method":"query","params":["RETURN 1",{"x":2}]}
+#result(#string(surrealdb-4.1.0))
+#error(code = -32000, kind = Validation, message = Parse error)
+#malformed(the answer has neither a result nor an error)
+#malformed(the answer isn't an object)
+#malformed(the answer isn't JSON: Expected a value, found 'T')
+#some([#ok(#array([#number(1.0)])), #failed(An error occurred: x), #ok(#null)])
+#malformed(a query's result isn't a list of statements)
+#malformed(a statement has no status)
