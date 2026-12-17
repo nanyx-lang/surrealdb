@@ -1,6 +1,6 @@
 package = (
   name = "nanyx.surrealdb"
-  version = "0.1.0"
+  version = "0.1.1"
   description = "A SurrealDB client written in Nanyx over the Http context the hosts provide, with a fake SurrealDB for tests"
   license = "MIT"
   repository = "nanyx-lang/surrealdb"
@@ -10,5 +10,5 @@ package = (
 
 dependencies = [
   (package = "nanyx.json", from = #version("0.8"))
-  (package = "nanyx.http")
+  (package = "nanyx.http", from = #version("0.84"))
 ]
