@@ -1,0 +1,160 @@
+--| A SurrealDB server in memory, for tests: [`serve`] runs a function under an `Http` whose every
+  request it answers, so code that uses `nanyx.surrealdb` is tested with no SurrealDB running and
+  no network.
+
+  It doesn't run SurrealQL. The function given first answers each query, from its text and its
+  variables, with what each statement gives, or with why the query is invalid. The fake does the
+  rest as SurrealDB does: it signs in [`user`] with [`password`], at any level, giving [`token`],
+  and turns other credentials away; it answers a query that carries no token as SurrealDB answers
+  one that is anonymous, and one that carries another token with HTTP 401; it answers `version`,
+  and turns away any other method as one SurrealDB doesn't know.
+export module fake
+
+import (
+  nanyx/async as (Async)
+  nanyx.http/client as (Http)
+  nanyx.http/request as (Request)
+  nanyx.http/response as (Response)
+  nanyx.json/json as json & (Json)
+  rpc as (Statement)
+)
+
+--| How the function given to [`serve`] answers a query: with what each statement gives, in order,
+  or with SurrealDB's message for a query it can't parse.
+export type Reply = #statements(list(Statement)) | #invalidQuery(string)
+
+--| The only user the fake signs in.
+export def user: string = "root"
+
+--| The password of [`user`].
+export def password: string = "root"
+
+--| The token the fake gives when [`user`] signs in, and accepts.
+export def token: string = "fake-token"
+
+--| The version the fake says it is.
+export def version: string = "surrealdb-fake"
+
+--| A body answering with `result`.
+def resultBody: Json -> string = { result ->
+  json.print(#object([("id", #number(1.0)), ("result", result)]))
+}
+
+--| A body answering with SurrealDB's error `code`, of the kind given next, with `message`.
+def errorBody: int, string, string -> string = { code, kind, message ->
+  json.print(
+    #object(
+      [
+        ("id", #number(1.0))
+        (
+          "error"
+          #object(
+            [
+              ("code", #number(int.toFloat(code)))
+              ("kind", #string(kind))
+              ("message", #string(message))
+            ]
+          )
+        )
+      ]
+    )
+  )
+}
+
+--| The statement `statement` as SurrealDB writes it in a query's result.
+def statementJson: Statement -> Json = {
+  | #ok(result) -> #object([("result", result), ("status", #string("OK"))])
+  | #failed(message) -> #object([("result", #string(message)), ("status", #string("ERR"))])
+}
+
+--| The value of the header `name` of `request`, whatever its case.
+def header: Request, string -> #some(string) | #notFound = { request, name ->
+  match list.find(request.headers, { (key, _) -> string.lowercase(key) == string.lowercase(name) })
+    | #some(_, value) -> #some(value)
+    | #notFound -> #notFound
+}
+
+--| The string member `name` of `members`, or no text.
+def textOf: list((string, Json)), string -> string = { members, name ->
+  match json.member(members, name)
+    | #some(#string(s)) -> s
+    | _ -> ""
+}
+
+--| The answer to signing in with `params`.
+def signin: list(Json) -> Response = { params ->
+  match params
+    | [#object(members), ...] ->
+      if textOf(members, "user") == user and textOf(members, "pass") == password
+        then Response.text(200, resultBody(#string(token)))
+        else Response.text(
+          200
+          errorBody(-32002, "NotAllowed", "There was a problem with authentication")
+        )
+    | _ -> Response.text(200, errorBody(-32000, "Validation", "Expected (credentials)"))
+}
+
+--| The answer to a query with `params`, which `answer` answers, from `request`, which says who
+  sends it.
+def query
+  : [c] Request, list(Json), ([c] string, Json -> Reply) -> Response
+  = { request, params, answer ->
+    match header(request, "Authorization")
+      | #notFound ->
+        Response.text(
+          200
+          errorBody(
+            -32002
+            "NotAllowed"
+            "Anonymous access not allowed: Not enough permissions to perform this action"
+          )
+        )
+      | #some(authorization) ->
+        if authorization != "Bearer {token}" then Response.text(
+          401
+          "There was a problem with authentication"
+        ) else
+          match params
+            | [#string(text), ...rest] ->
+              def variables =
+                match rest
+                  | [vars, ...] -> vars
+                  | [] -> #object([])
+
+              match answer(text, variables)
+                | #statements(statements) ->
+                  Response.text(200, resultBody(#array(list.map(statements, statementJson))))
+                | #invalidQuery(message) -> Response.text(
+                  200
+                  errorBody(-32000, "Validation", message)
+                )
+            | _ -> Response.text(
+              200
+              errorBody(-32000, "Validation", "Expected (query, variables)")
+            )
+  }
+
+--| The answer to `request`, a request to `/rpc`, whose queries `answer` answers.
+def respond: [c] Request, ([c] string, Json -> Reply) -> Response = { request, answer ->
+  match json.parse(request.body)
+    | #some(#object(members)) ->
+      def params =
+        match json.member(members, "params")
+          | #some(#array(items)) -> items
+          | _ -> []
+
+      match textOf(members, "method")
+        | "signin" -> signin(params)
+        | "version" -> Response.text(200, resultBody(#string(version)))
+        | "query" -> query(request, params, answer)
+        | _ -> Response.text(200, errorBody(-32601, "NotFound", "Method not found"))
+    | _ -> Response.text(400, "Parse error")
+}
+
+--| Runs `body` under an `Http` that answers every request as SurrealDB would, with `answer`
+  answering each query from its text and its variables, and gives what `body` gives.
+export def serve: [c] ([c] string, Json -> Reply), ([c, Http] () -> a) -> a = { answer, body ->
+  use Http(sendRequest = { request -> #some(respond(request, answer)) })
+
+  body()
+}

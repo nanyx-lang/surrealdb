@@ -1,0 +1,37 @@
+-- A query gives each statement's result in order, a failed one among them, and sends its variables as JSON
+::install nanyx.surrealdb ./nanyx.surrealdb
+::install nanyx.json 0.8.0
+
+import (
+  nanyx.json/json as json & (Json)
+  nanyx.surrealdb/fake as fake
+  nanyx.surrealdb/surreal as surreal
+)
+
+-- Answers with the query's text, a failure, then the variables it was sent.
+def echo: string, Json -> fake.Reply = { text, variables ->
+  #statements([#ok(#string(text)), #failed("An error occurred: boom"), #ok(variables)])
+}
+
+def querying: [Async, Console, Http] () -> () = { _ ->
+  match surreal.signin(
+    surreal.at("http://localhost:8000", "shop", "orders")
+    #root
+    fake.user
+    fake.password
+  )
+    | #some(db) ->
+      match surreal.query(
+        db
+        "CREATE person CONTENT $person"
+        (person = (name = "Ada", tags = ["maths"]))
+      )
+        | #some(statements) -> (for statements | s -> println(s))
+        | e -> println("{e}")
+
+      println(surreal.query(db, "RETURN 1", ()))
+      println(surreal.query(db, "RETURN $x", 5))
+    | e -> println("{e}")
+}
+
+fake.serve(echo, querying)

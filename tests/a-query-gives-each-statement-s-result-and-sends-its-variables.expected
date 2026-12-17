@@ -1,0 +1,5 @@
+#ok(#string(CREATE person CONTENT $person))
+#failed(An error occurred: boom)
+#ok(#object([(person, #object([(name, #string(Ada)), (tags, #array([#string(maths)]))]))]))
+#some([#ok(#string(RETURN 1)), #failed(An error occurred: boom), #ok(#object([]))])
+#cannotEncode(the variables aren't a record)

@@ -1,0 +1,5 @@
+#some([#ok(#null), #ok(#null), #ok(#null)])
+#some(2)
+a viewer can't write
+not a root user
+a bad token is unauthorized

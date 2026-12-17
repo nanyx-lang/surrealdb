@@ -1,0 +1,36 @@
+-- Against a real SurrealDB: a database's own user signs in at #database, can read but not write as a viewer, and a
+-- token SurrealDB didn't give is #unauthorized
+::install nanyx.surrealdb ./nanyx.surrealdb
+::install nanyx.json 0.8.0
+
+import nanyx.surrealdb/surreal as surreal & (Client)
+
+def db = surreal.at("http://localhost:8000", "nanyx_live", "users")
+
+match surreal.signin(db, #root, "root", "root")
+  | #some(root) ->
+    println(
+      surreal.query(
+        root
+        "DEFINE NAMESPACE IF NOT EXISTS nanyx_live; DEFINE DATABASE IF NOT EXISTS users; DEFINE USER OVERWRITE reader ON DATABASE PASSWORD 'secret' ROLES VIEWER"
+        ()
+      )
+    )
+  | e -> println("{e}")
+
+match surreal.signin(db, #database, "reader", "secret")
+  | #some(reader) ->
+    println(surreal.queryAs(type int, reader, "RETURN 1 + 1", ()))
+
+    match surreal.queryAs(type int, reader, "CREATE thing:1", ())
+      | #statementFailed(_) -> println("a viewer can't write")
+      | other -> println("{other}")
+  | e -> println("{e}")
+
+match surreal.signin(db, #root, "reader", "secret")
+  | #unauthorized(_) -> println("not a root user")
+  | other -> println("{other}")
+
+match surreal.query(surreal.withToken(db, "not.a.token"), "RETURN 1", ())
+  | #unauthorized(_) -> println("a bad token is unauthorized")
+  | other -> println("{other}")

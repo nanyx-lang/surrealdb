@@ -1,0 +1,75 @@
+-- Against a real SurrealDB: records are created, read, updated and deleted with variables, a failed statement doesn't
+-- hide the others, a failed transaction changes nothing, and bad credentials and invalid queries say so
+::install nanyx.surrealdb ./nanyx.surrealdb
+::install nanyx.json 0.8.0
+
+import nanyx.surrealdb/surreal as surreal & (Client)
+
+type Person = (name: string, born: int)
+
+def db = surreal.at("http://localhost:8000", "nanyx_live", "people")
+
+match surreal.signin(db, #root, "root", "wrong")
+  | #unauthorized(message) -> println("wrong password: {message}")
+  | other -> println("{other}")
+
+match surreal.signin(db, #root, "root", "root")
+  | #some(c) ->
+    -- A namespace and a database must be defined before they are used.
+    println(
+      surreal.query(
+        c
+        "DEFINE NAMESPACE IF NOT EXISTS nanyx_live; DEFINE DATABASE IF NOT EXISTS people; REMOVE TABLE IF EXISTS person"
+        ()
+      )
+    )
+
+    println(
+      surreal.queryAs(
+        type list(Person)
+        c
+        "CREATE person:ada CONTENT $ada RETURN name, born; CREATE person:grace CONTENT $grace RETURN name, born"
+        (ada = (name = "Ada", born = 1815), grace = (name = "Grace", born = 1906))
+      )
+    )
+
+    println(
+      surreal.queryAs(type list(Person), c, "SELECT name, born FROM person ORDER BY born", ())
+    )
+
+    println(
+      surreal.queryAs(
+        type list(Person)
+        c
+        "UPDATE person:ada SET born = $born RETURN name, born"
+        (born = 1816)
+      )
+    )
+
+    println(surreal.queryAs(type list(Person), c, "DELETE person:grace RETURN BEFORE", ()))
+    println(surreal.queryAs(type int, c, "RETURN count(SELECT * FROM person)", ()))
+
+    -- One statement failing doesn't hide the others' results.
+    match surreal.query(c, "RETURN 1; THROW 'boom'; RETURN 2", ())
+      | #some(statements) -> (for statements | s -> println(s))
+      | e -> println("{e}")
+
+    -- In a transaction, a failure undoes what came before it.
+    match surreal.queryAs(
+      type int
+      c
+      "BEGIN; CREATE person:alan SET name = 'Alan', born = 1912; THROW 'undo'; COMMIT"
+      ()
+    )
+      | #statementFailed(message) -> println("transaction failed: {message}")
+      | other -> println("{other}")
+
+    println(surreal.queryAs(type int, c, "RETURN count(SELECT * FROM person)", ()))
+
+    match surreal.query(c, "SELECT * FROM", ())
+      | #invalidQuery(_) -> println("invalid query")
+      | other -> println("{other}")
+
+    println(surreal.queryAs(type list(int), c, "SELECT name FROM person", ()))
+    println(surreal.version(c))
+  | e -> println("{e}")
