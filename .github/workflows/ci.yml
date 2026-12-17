@@ -29,9 +29,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/nanyx.tar.gz" -C "$RUNNER_TEMP/nanyx"
           echo "$RUNNER_TEMP/nanyx" >> "$GITHUB_PATH"
 
+      # The package depends on nanyx.json, which nanyx.lock locks: download it into the package cache.
       - name: Check the package
         run: |
           nanyx --version
+          nanyx pull .
           nanyx check .
 
       - name: Check the formatting
@@ -80,6 +82,9 @@ jobs:
             --pattern "nanyx-$NANYX_VERSION-linux-x64.tar.gz" --output "$RUNNER_TEMP/nanyx.tar.gz"
           tar -xzf "$RUNNER_TEMP/nanyx.tar.gz" -C "$RUNNER_TEMP/nanyx"
           echo "$RUNNER_TEMP/nanyx" >> "$GITHUB_PATH"
+
+      - name: Download the dependencies
+        run: nanyx pull .
 
       - name: Publish the version unless it is released
         env:
