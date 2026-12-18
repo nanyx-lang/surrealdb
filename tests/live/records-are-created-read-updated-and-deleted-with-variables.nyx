@@ -1,7 +1,7 @@
 -- Against a real SurrealDB: records are created, read, updated and deleted with variables, a failed statement doesn't
 -- hide the others, a failed transaction changes nothing, and bad credentials and invalid queries say so
 ::install nanyx.surrealdb ./nanyx.surrealdb
-::install nanyx.json 0.8.0
+::install nanyx.cbor 0.2.0
 
 import nanyx.surrealdb/surreal as surreal & (Client)
 

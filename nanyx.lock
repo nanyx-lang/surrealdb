@@ -1,6 +1,6 @@
 -- Written by nanyx, which keeps it up to date: don't edit it by hand.
 version = 1
 packages = [
-  (package = "nanyx.http", version = "0.84.0", sha256 = "54f75f48ec180da4dc27ecebf967c89c2eccbfc4efecf524bbafe6e35bf0d448", dependencies = [])
-  (package = "nanyx.json", version = "0.8.0", sha256 = "125359875abcd12ef29a98f00d96c9a33551e027dd912001ba7e92fc38be190a", dependencies = [])
+  (package = "nanyx.cbor", version = "0.2.0", sha256 = "bcf5627222a7a5a49d93aeb7af7f704017f61535fe83e34eb29809e82e5240e5", dependencies = [])
+  (package = "nanyx.http", version = "0.86.0", sha256 = "d94d7fac9aba005c3bce3511821b06466d2c9700b0c05315fc5d4ecd9d37037d", dependencies = [])
 ]

@@ -12,11 +12,12 @@ export module fake
 
 import (
   nanyx/async as (Async)
+  nanyx.cbor/cbor as cbor
   nanyx.http/client as (Http)
   nanyx.http/request as (Request)
   nanyx.http/response as (Response)
-  nanyx.json/json as json & (Json)
   rpc as (Statement)
+  value as value & (Value)
 )
 
 --| How the function given to [`serve`] answers a query: with what each statement gives, in order,
@@ -35,26 +36,30 @@ export def token: string = "fake-token"
 --| The version the fake says it is.
 export def version: string = "surrealdb-fake"
 
---| A body answering with `result`.
-def resultBody: Json -> string = { result ->
-  json.print(#object([("id", #number(1.0)), ("result", result)]))
+--| A response with `status` whose body is `item` written as CBOR.
+def cborResponse: int, Value -> Response = { status, item ->
+  Response(
+    status = status
+    headers = [("Content-Type", "application/cbor")]
+    body = cbor.encodeItem(value.toCbor(item))
+  )
 }
 
---| A body answering with SurrealDB's error `code`, of the kind given next, with `message`.
-def errorBody: int, string, string -> string = { code, kind, message ->
-  json.print(
+--| An answer with `result`.
+def resultOf: Value -> Response = { result ->
+  cborResponse(200, #object([("id", #int(1)), ("result", result)]))
+}
+
+--| An answer with SurrealDB's error `code`, of the kind given next, with `message`.
+def errorOf: int, string, string -> Response = { code, kind, message ->
+  cborResponse(
+    200
     #object(
       [
-        ("id", #number(1.0))
+        ("id", #int(1))
         (
           "error"
-          #object(
-            [
-              ("code", #number(int.toFloat(code)))
-              ("kind", #string(kind))
-              ("message", #string(message))
-            ]
-          )
+          #object([("code", #int(code)), ("kind", #string(kind)), ("message", #string(message))])
         )
       ]
     )
@@ -62,7 +67,7 @@ def errorBody: int, string, string -> string = { code, kind, message ->
 }
 
 --| The statement `statement` as SurrealDB writes it in a query's result.
-def statementJson: Statement -> Json = {
+def statementValue: Statement -> Value = {
   | #ok(result) -> #object([("result", result), ("status", #string("OK"))])
   | #failed(message) -> #object([("result", #string(message)), ("status", #string("ERR"))])
 }
@@ -74,40 +79,34 @@ def header: Request, string -> #some(string) | #notFound = { request, name ->
     | #notFound -> #notFound
 }
 
---| The string member `name` of `members`, or no text.
-def textOf: list((string, Json)), string -> string = { members, name ->
-  match json.member(members, name)
+--| The string field `name` of `fields`, or no text.
+def textOf: list((string, Value)), string -> string = { fields, name ->
+  match value.member(fields, name)
     | #some(#string(s)) -> s
     | _ -> ""
 }
 
 --| The answer to signing in with `params`.
-def signin: list(Json) -> Response = { params ->
+def signin: list(Value) -> Response = { params ->
   match params
-    | [#object(members), ...] ->
-      if textOf(members, "user") == user and textOf(members, "pass") == password
-        then Response.text(200, resultBody(#string(token)))
-        else Response.text(
-          200
-          errorBody(-32002, "NotAllowed", "There was a problem with authentication")
-        )
-    | _ -> Response.text(200, errorBody(-32000, "Validation", "Expected (credentials)"))
+    | [#object(fields), ...] ->
+      if textOf(fields, "user") == user and textOf(fields, "pass") == password
+        then resultOf(#string(token))
+        else errorOf(-32002, "NotAllowed", "There was a problem with authentication")
+    | _ -> errorOf(-32000, "Validation", "Expected (credentials)")
 }
 
 --| The answer to a query with `params`, which `answer` answers, from `request`, which says who
   sends it.
 def query
-  : [c] Request, list(Json), ([c] string, Json -> Reply) -> Response
+  : [c] Request, list(Value), ([c] string, Value -> Reply) -> Response
   = { request, params, answer ->
     match header(request, "Authorization")
       | #notFound ->
-        Response.text(
-          200
-          errorBody(
-            -32002
-            "NotAllowed"
-            "Anonymous access not allowed: Not enough permissions to perform this action"
-          )
+        errorOf(
+          -32002
+          "NotAllowed"
+          "Anonymous access not allowed: Not enough permissions to perform this action"
         )
       | #some(authorization) ->
         if authorization != "Bearer {token}" then Response.text(
@@ -123,37 +122,34 @@ def query
 
               match answer(text, variables)
                 | #statements(statements) ->
-                  Response.text(200, resultBody(#array(list.map(statements, statementJson))))
-                | #invalidQuery(message) -> Response.text(
-                  200
-                  errorBody(-32000, "Validation", message)
-                )
-            | _ -> Response.text(
-              200
-              errorBody(-32000, "Validation", "Expected (query, variables)")
-            )
+                  resultOf(#array(list.map(statements, statementValue)))
+                | #invalidQuery(message) -> errorOf(-32000, "Validation", message)
+            | _ -> errorOf(-32000, "Validation", "Expected (query, variables)")
   }
 
 --| The answer to `request`, a request to `/rpc`, whose queries `answer` answers.
-def respond: [c] Request, ([c] string, Json -> Reply) -> Response = { request, answer ->
-  match json.parse(request.body)
-    | #some(#object(members)) ->
-      def params =
-        match json.member(members, "params")
-          | #some(#array(items)) -> items
-          | _ -> []
+def respond: [c] Request, ([c] string, Value -> Reply) -> Response = { request, answer ->
+  match cbor.decodeItem(request.body)
+    | #some(item) ->
+      match value.fromCbor(item)
+        | #object(fields) ->
+          def params =
+            match value.member(fields, "params")
+              | #some(#array(items)) -> items
+              | _ -> []
 
-      match textOf(members, "method")
-        | "signin" -> signin(params)
-        | "version" -> Response.text(200, resultBody(#string(version)))
-        | "query" -> query(request, params, answer)
-        | _ -> Response.text(200, errorBody(-32601, "NotFound", "Method not found"))
-    | _ -> Response.text(400, "Parse error")
+          match textOf(fields, "method")
+            | "signin" -> signin(params)
+            | "version" -> resultOf(#string(version))
+            | "query" -> query(request, params, answer)
+            | _ -> errorOf(-32601, "NotFound", "Method not found")
+        | _ -> Response.text(400, "Encountered an invalid CBOR request")
+    | _ -> Response.text(400, "Encountered an invalid CBOR request")
 }
 
 --| Runs `body` under an `Http` that answers every request as SurrealDB would, with `answer`
   answering each query from its text and its variables, and gives what `body` gives.
-export def serve: [c] ([c] string, Json -> Reply), ([c, Http] () -> a) -> a = { answer, body ->
+export def serve: [c] ([c] string, Value -> Reply), ([c, Http] () -> a) -> a = { answer, body ->
   use Http(sendRequest = { request -> #some(respond(request, answer)) })
 
   body()

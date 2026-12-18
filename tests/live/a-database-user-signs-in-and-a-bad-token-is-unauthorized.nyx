@@ -1,7 +1,7 @@
 -- Against a real SurrealDB: a database's own user signs in at #database, can read but not write as a viewer, and a
 -- token SurrealDB didn't give is #unauthorized
 ::install nanyx.surrealdb ./nanyx.surrealdb
-::install nanyx.json 0.8.0
+::install nanyx.cbor 0.2.0
 
 import nanyx.surrealdb/surreal as surreal & (Client)
 

@@ -1,0 +1,53 @@
+-- Against a real SurrealDB: record IDs, datetimes, durations, UUIDs, decimals and NONE come back as they are, and go in
+-- as themselves through queryWith
+::install nanyx.surrealdb ./nanyx.surrealdb
+::install nanyx.cbor 0.2.0
+
+import nanyx.surrealdb/surreal as surreal & (Client, Value)
+
+type Visit = (
+  id: string
+  who: string
+  at: string
+  stayed: Time(int)
+  paid: string
+  note: #some(string) | #none
+)
+
+def db = surreal.at("http://localhost:8000", "nanyx_live", "values")
+
+match surreal.signin(db, #root, "root", "root")
+  | #some(c) ->
+    ignore(
+      surreal.query(
+        c
+        "DEFINE NAMESPACE IF NOT EXISTS nanyx_live; DEFINE DATABASE IF NOT EXISTS values; REMOVE TABLE IF EXISTS visit"
+        ()
+      )
+    )
+
+    def ada: Value = #record(table = "person", id = #string("ada"))
+    def at = Instant.epoch \Instant.plus(1_000_000_000s + 250ms)
+
+    match surreal.queryWith(
+      c
+      "CREATE visit:1 SET who = $who, at = $at, stayed = $stayed, paid = 1.50dec, note = NONE; SELECT * FROM visit:1"
+      [("who", ada), ("at", #datetime(at)), ("stayed", #duration(90s))]
+    )
+      | #some(statements) -> (for statements | s -> println(s))
+      | e -> println("{e}")
+
+    println(
+      surreal.queryWith(
+        c
+        "RETURN [type::is_datetime($at), type::is_record($who), type::is_duration($stayed), $none IS NONE]"
+        [("at", #datetime(at)), ("who", ada), ("stayed", #duration(90s)), ("none", #none)]
+      )
+    )
+
+    println(surreal.queryAs(type list(Visit), c, "SELECT * FROM visit", ()))
+
+    match surreal.query(c, "RETURN rand::uuid()", ())
+      | #some([#ok(#uuid(bytes))]) -> println("a uuid of {array.length(bytes)} bytes")
+      | other -> println("{other}")
+  | e -> println("{e}")

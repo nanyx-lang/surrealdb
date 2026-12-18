@@ -3,3 +3,4 @@
 #ok(#object([(person, #object([(name, #string(Ada)), (tags, #array([#string(maths)]))]))]))
 #some([#ok(#string(RETURN 1)), #failed(An error occurred: boom), #ok(#object([]))])
 #cannotEncode(the variables aren't a record)
+#object([(id, #record(id = #string(ada), table = person)), (at, #datetime(2001-09-09T01:46:40.000000005Z)), (for, #duration(90s))])

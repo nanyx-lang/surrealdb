@@ -1,0 +1,195 @@
+--| SurrealDB's values, as its CBOR protocol carries them: [`Value`] keeps what JSON can't say, record
+  IDs, datetimes, durations, UUIDs, decimals and `NONE`, apart from strings and `NULL`.
+  [`fromCbor`] reads one from a CBOR item and [`toCbor`] writes one, with SurrealDB's tags.
+export module value
+
+import nanyx.cbor/cbor as cbor & (Cbor)
+
+--| A value SurrealDB sends or is sent. `#none` is SurrealQL's `NONE`, the absence of a value, and
+  `#null` its `NULL`. A `#decimal` is the number's text, such as `"1.5"`, and a `#uuid` its 16
+  bytes. A `#record` is a record ID, its table and the ID within it, which is most often a
+  string or an integer, `person:ada` or `person:1`, but can be an array or an object. An
+  `#object`'s fields keep the order they came in. What SurrealDB sends that has no case here, such
+  as a range, a set or a geometry, is `#other`, with its CBOR item as it came.
+export type Value =
+  | #none
+  | #null
+  | #bool(bool)
+  | #int(int)
+  | #float(float)
+  | #decimal(string)
+  | #string(string)
+  | #bytes(Array(UInt8))
+  | #datetime(Instant)
+  | #duration(Time(int))
+  | #uuid(Array(UInt8))
+  | #record(table: string, id: Value)
+  | #table(string)
+  | #array(list(Value))
+  | #object(list((string, Value)))
+  | #other(Cbor)
+
+-- SurrealDB's CBOR tags.
+def noneTag: int = 6
+
+def tableTag: int = 7
+
+def recordTag: int = 8
+
+def decimalTag: int = 10
+
+def datetimeTag: int = 12
+
+def durationTag: int = 14
+
+def uuidTag: int = 37
+
+--| The field `name` of `fields`, an object's.
+export def member: list((string, Value)), string -> #some(Value) | #notFound = { fields, name ->
+  match list.find(fields, { (key, _) -> key == name })
+    | #some(_, v) -> #some(v)
+    | #notFound -> #notFound
+}
+
+--| The time `seconds`, then `nanos`, the payload of a datetime or a duration, make.
+def timeOf: list(Cbor) -> #some(Time(int)) | #none = {
+  | [] -> #some(0s)
+  | [#int(seconds)] -> #some(seconds * 1s)
+  | [#int(seconds), #int(nanos)] -> #some(seconds * 1s + nanos * 1ns)
+  | _ -> #none
+}
+
+--| `time` as SurrealDB's CBOR writes it: its whole seconds, then the nanoseconds left.
+def timeItem: Time(int) -> Cbor = { time ->
+  def seconds = time // 1s
+  #array([#int(seconds), #int((time - seconds * 1s) // 1ns)])
+}
+
+--| The value `item`, a CBOR item SurrealDB sent, says.
+export def fromCbor: Cbor -> Value = { item ->
+  match item
+    | #null -> #null
+    | #bool(b) -> #bool(b)
+    | #int(n) -> #int(n)
+    | #float(x) -> #float(x)
+    | #text(s) -> #string(s)
+    | #bytes(b) -> #bytes(b)
+    | #array(items) -> #array(list.map(items, fromCbor))
+    | #map(pairs) -> objectOf(pairs, [], item)
+    | #tag(number, inner) -> taggedOf(number, inner, item)
+    | _ -> #other(item)
+}
+
+--| The object whose fields are `pairs`, after `done`, the ones before them, last first, or `#other`
+  with `item`, the whole map, when a key isn't text.
+def objectOf: list((Cbor, Cbor)), list((string, Value)), Cbor -> Value = { pairs, done, item ->
+  match pairs
+    | [] -> #object(list.reverse(done))
+    | [(#text(key), v), ...rest] -> objectOf(rest, [(key, fromCbor(v)), ...done], item)
+    | _ -> #other(item)
+}
+
+--| The value that `inner`, tagged `number`, says, or `#other` with `item`, the whole tagged item,
+  when it isn't one of SurrealDB's.
+def taggedOf: int, Cbor, Cbor -> Value = { number, inner, item ->
+  match (number, inner)
+    | (6, _) -> #none
+    | (7, #text(name)) -> #table(name)
+    | (8, #array([#text(table), id])) -> #record(table = table, id = fromCbor(id))
+    | (10, #text(digits)) -> #decimal(digits)
+    | (12, #array(parts)) ->
+      match timeOf(parts)
+        | #some(time) -> #datetime(Instant.epoch \Instant.plus(time))
+        | #none -> #other(item)
+    | (14, #array(parts)) ->
+      match timeOf(parts)
+        | #some(time) -> #duration(time)
+        | #none -> #other(item)
+    | (37, #bytes(b)) -> #uuid(b)
+    | _ -> #other(item)
+}
+
+--| `v` as a CBOR item, with SurrealDB's tags.
+export def toCbor: Value -> Cbor = {
+  | #none -> #tag(noneTag, #null)
+  | #null -> #null
+  | #bool(b) -> #bool(b)
+  | #int(n) -> #int(n)
+  | #float(x) -> #float(x)
+  | #decimal(digits) -> #tag(decimalTag, #text(digits))
+  | #string(s) -> #text(s)
+  | #bytes(b) -> #bytes(b)
+  | #datetime(at) -> #tag(datetimeTag, timeItem(Instant.toUnixTime(at)))
+  | #duration(time) -> #tag(durationTag, timeItem(time))
+  | #uuid(b) -> #tag(uuidTag, #bytes(b))
+  | #record(table = table, id = id) -> #tag(recordTag, #array([#text(table), toCbor(id)]))
+  | #table(name) -> #tag(tableTag, #text(name))
+  | #array(items) -> #array(list.map(items, toCbor))
+  | #object(fields) -> #map(list.map(fields, { (key, v) -> (#text(key), toCbor(v)) }))
+  | #other(item) -> item
+}
+
+-- The hexadecimal digits.
+def hexDigits: string = "0123456789abcdef"
+
+--| `byte` as two hexadecimal digits.
+def hexOf: UInt8 -> string = { byte ->
+  def n = UInt8.toInt(byte)
+
+  "{string.substring(hexDigits, start = n // 16, length = 1)}{string.substring(
+    hexDigits
+    start = n % 16
+    length = 1
+  )}"
+}
+
+--| The UUID whose bytes are `b` as it is written, `01a28b76-baea-75d9-8b00-34f6c62fe0e0`.
+export def uuidText: Array(UInt8) -> string = { b ->
+  def hex = string.concat(list.map(array.toList(b), hexOf))
+
+  if string.length(hex) != 32 then hex else
+    def part = { start, length -> string.substring(hex, start = start, length = length) }
+    "{part(0, 8)}-{part(8, 4)}-{part(12, 4)}-{part(16, 4)}-{part(20, 12)}"
+}
+
+--| Whether `s`, a record's ID, is written as it is, with no brackets around it: it is letters,
+  digits and underscores, and not digits alone.
+def isPlainId: string -> bool = { s ->
+  def chars = string.chars(s)
+  def plain = { c -> char.isAsciiAlphanumeric(c) or c == '_' }
+  not string.isEmpty(s) and list.all(chars, plain) and not list.all(chars, char.isDigit)
+}
+
+--| The record ID whose table is `table` and whose ID is `id`, as SurrealQL writes it:
+  `person:ada`, `person:1`, or `person:⟨Ada Lovelace⟩` for an ID that needs brackets.
+export def recordText: string, Value -> string = { table, id ->
+  "{table}:{idText(id)}"
+}
+
+--| `id`, a record's ID, as SurrealQL writes it after the table's name and a colon.
+def idText: Value -> string = {
+  | #string(s) -> (if isPlainId(s) then s else "⟨{s}⟩")
+  | #int(n) -> "{n}"
+  | #uuid(b) -> "u'{uuidText(b)}'"
+  | #array(items) -> "[{string.join(list.map(items, idText), ", ")}]"
+  | #object(fields) ->
+    def inner = string.join(list.map(fields, { (key, v) -> "{key}: {idText(v)}" }), ", ")
+    string.concat(['{ ', inner, ' }'])
+  | other -> "{other}"
+}
+
+--| `v` as a CBOR item with no SurrealDB tags, as `nanyx.cbor` reads one into a type: a record ID
+  as its text, `"person:ada"`, a datetime as ISO 8601 text, a duration as its nanoseconds, which
+  is how it reads a `Time(int)`, a UUID and a decimal as text, and `NONE` as null.
+export def plain: Value -> Cbor = {
+  | #none -> #null
+  | #decimal(digits) -> #text(digits)
+  | #datetime(at) -> #text(Instant.toIsoString(at))
+  | #duration(time) -> #int(time // 1ns)
+  | #uuid(b) -> #text(uuidText(b))
+  | #record(table = table, id = id) -> #text(recordText(table, id))
+  | #table(name) -> #text(name)
+  | #array(items) -> #array(list.map(items, plain))
+  | #object(fields) -> #map(list.map(fields, { (key, v) -> (#text(key), plain(v)) }))
+  | other -> toCbor(other)
+}
