@@ -1,0 +1,5 @@
+#ok(#array([#object([(at, #datetime(2001-09-09T01:46:40.25Z)), (id, #record(id = #int(1), table = visit)), (paid, #decimal(1.5)), (stayed, #duration(90s)), (who, #record(id = #string(ada), table = person))])]))
+#ok(#array([#object([(at, #datetime(2001-09-09T01:46:40.25Z)), (id, #record(id = #int(1), table = visit)), (paid, #decimal(1.5)), (stayed, #duration(90s)), (who, #record(id = #string(ada), table = person))])]))
+#some([#ok(#array([#bool(true), #bool(true), #bool(true), #bool(true)]))])
+#some([(at = 2001-09-09T01:46:40.25Z, id = visit:1, note = #none, paid = 1.5, stayed = 90s, who = person:ada)])
+a uuid of 16 bytes

@@ -1,0 +1,12 @@
+{"id": 1, "method": "query", "params": ["RETURN $x", {"x": 2}]}
+#result(#string(surrealdb-4.1.0))
+#error(code = -32000, kind = Validation, message = Parse error)
+#malformed(the answer has neither a result nor an error)
+#malformed(the answer isn't a map)
+#malformed(the answer isn't CBOR: The string's length, 20 bytes, runs past the end of the bytes, at byte 0)
+#array([#record(id = #string(ada), table = person), #datetime(1815-12-10T00:00:00Z), #duration(36s), #decimal(1.5), #uuid([48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102]), #none, #other(#tag(56, #array([#int(1), #int(2)]))), #other(#map([(#int(1), #text(not a text key))]))])
+[8(["person", "ada"]), 12([-4861728000, 0]), 14([36, 0]), 10("1.5"), 37(h'30313233343536373839616263646566'), 6(null), 56([1, 2]), {1: "not a text key"}]
+["person:ada", "1815-12-10T00:00:00Z", 36000000000, "1.5", "30313233-3435-3637-3839-616263646566", null, 56([1, 2]), {1: "not a text key"}]
+#some([#ok(#array([#int(1)])), #failed(An error occurred: x), #ok(#none)])
+#malformed(a query's result isn't a list of statements)
+#malformed(a statement has no status)

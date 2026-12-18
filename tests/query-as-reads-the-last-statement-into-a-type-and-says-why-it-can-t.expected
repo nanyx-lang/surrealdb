@@ -1,6 +1,7 @@
 #some([(born = 1815, name = Ada)])
+#some([(at = 2001-09-09T01:46:40Z, id = visit:[⟨Ada Lovelace⟩, 1], key = 30313233-3435-3637-3839-616263646566, note = #none, price = 1.50, stayed = 90s)])
 #statementFailed(An error occurred: first)
-#cannotDecode([0].born: Expected a whole number, found a string)
+#cannotDecode([0].born: Expected an integer, found a text string)
 #malformed(the query has no statements)
 #invalidQuery(Parse error: Unexpected end of file, expected an expression)
 connection failed

@@ -1,4 +1,4 @@
-#some([#ok(#null), #ok(#null), #ok(#null)])
+#some([#ok(#none), #ok(#none), #ok(#none)])
 #some(2)
 a viewer can't write
 not a root user

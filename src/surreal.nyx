@@ -1,11 +1,12 @@
 --| A client for SurrealDB, written over the `Http` context a host provides, so it runs under any
   host that provides it: the console host and the HTTP host under `nanyx run`. It speaks
-  SurrealDB's RPC protocol over HTTP, with JSON.
+  SurrealDB's RPC protocol over HTTP, with CBOR, so its values come back as they are: a record
+  ID, a datetime or `NONE` is a [`Value`] of its own.
 
   [`at`] names a server, a namespace and a database, and [`signin`] signs in, giving a client that
   carries the token SurrealDB gave back. [`query`] runs SurrealQL, with variables given as a
-  record, and gives what each statement gave; [`queryAs`] reads what the last one gave into a type
-  of your own. [`version`] asks the server's version. Each gives its answer, or why there is none
+  record, and gives what each statement gave; [`queryWith`] takes its variables as values, and
+  [`queryAs`] reads what the last statement gave into a type of your own. [`version`] asks the server's version. Each gives its answer, or why there is none
   as a [`SurrealError`], and none of them crashes the program.
 
   Over HTTP each request is answered on its own: nothing a statement such as `USE` or `LET`
@@ -13,13 +14,16 @@
 export module surreal
 
 export rpc (Statement)
+export value (Value)
 
 import (
   nanyx/async as (Async)
+  nanyx.cbor/cbor as cbor
   nanyx.http/client as http & (Http, HttpError)
   nanyx.http/request as (Request)
-  nanyx.json/json as json & (Json)
+  nanyx.http/response as (Response)
   rpc as rpc & (Answer, Statement)
+  value as value & (Value)
 )
 
 --| A SurrealDB server, the namespace and database it uses, and the token it signed in with, if
@@ -36,7 +40,7 @@ export type Client = private (
   isn't an absolute `http` or `https` one, no answer came in time, the task was cancelled, the
   credentials or the token weren't accepted, the query isn't SurrealQL SurrealDB can run (its
   message says where), another error SurrealDB sent back (its code, kind and message), a statement
-  failed ([`queryAs`] only, with SurrealDB's message), the variables can't be written as JSON, what
+  failed ([`queryAs`] only, with SurrealDB's message), the variables can't be written as CBOR, what
   came back can't be read as the type asked for, or what came back isn't SurrealDB's answer.
 export type SurrealError =
   | #connectionFailed(string)
@@ -94,8 +98,8 @@ def fromHttp: HttpError -> SurrealError = {
 --| The headers every request from `client` sends.
 def headersOf: Client -> list((string, string)) = { client ->
   def fixed = [
-    ("Content-Type", "application/json")
-    ("Accept", "application/json")
+    ("Content-Type", "application/cbor")
+    ("Accept", "application/cbor")
     ("Surreal-NS", client.namespace)
     ("Surreal-DB", client.database)
   ]
@@ -107,7 +111,7 @@ def headersOf: Client -> list((string, string)) = { client ->
 
 --| Calls `method` with `params` on `client`'s server, and gives its result.
 def call
-  : [Async, Http] Client, string, list(Json) -> #some(Json) | SurrealError
+  : [Async, Http] Client, string, list(Value) -> #some(Value) | SurrealError
   = { client, method, params ->
     def request =
       Request.of(#post, "{client.url}/rpc") with (
@@ -118,15 +122,15 @@ def call
     match http.send(request)
       | #some(response) ->
         if response.status == 401
-          then #unauthorized(response.body)
+          then #unauthorized(Response.bodyText(response) ?? "")
           else if response.status != 200
-            then #malformed("HTTP {response.status}: {response.body}")
+            then #malformed("HTTP {response.status}: {Response.bodyText(response) ?? ""}")
             else resultOf(rpc.response(response.body))
       | e -> fromHttp(e)
   }
 
 --| The result `answer` holds, or the error it says there is.
-def resultOf: Answer -> #some(Json) | SurrealError = {
+def resultOf: Answer -> #some(Value) | SurrealError = {
   | #result(result) -> #some(result)
   | #error(code = code, kind = kind, message = message) ->
     if code == notAllowed
@@ -145,7 +149,7 @@ export type Level = #root | #namespace | #database
 export def signin
   : [Async, Http] Client, Level, string, string -> #some(Client) | SurrealError
   = { client, level, user, pass ->
-    def credentials = [("user", #string(user)), ("pass", #string(pass))]
+    def credentials: list((string, Value)) = [("user", #string(user)), ("pass", #string(pass))]
 
     def scope =
       match level
@@ -155,8 +159,8 @@ export def signin
 
     match call(client, "signin", [#object([...credentials, ...scope])])
       | #some(#string(token)) -> #some(withToken(client, token))
-      | #some(#object(members)) ->
-        match json.member(members, "access")
+      | #some(#object(fields)) ->
+        match value.member(fields, "access")
           | #some(#string(token)) -> #some(withToken(client, token))
           | _ -> #malformed("signin gave no token")
       | #some(_) -> #malformed("signin gave no token")
@@ -171,36 +175,60 @@ export def version: [Async, Http] Client -> #some(string) | SurrealError = { cli
     | e -> e
 }
 
---| `variables` written as JSON, an object, or no object for `()`.
-def variablesOf: [Typed(v)] v -> #some(list(Json)) | SurrealError = { variables ->
-  match json.encodeValue(variables)
-    | #some(#object(members)) -> #some([#object(members)])
+--| `variables` written as CBOR, a map, or no map for `()`.
+def variablesOf: [Typed(v)] v -> #some(list(Value)) | SurrealError = { variables ->
+  match cbor.encodeValue(variables)
+    | #some(#map(pairs)) -> #some([value.fromCbor(#map(pairs))])
     | #some(#null) -> #some([])
     | #some(_) -> #cannotEncode("the variables aren't a record")
-    | failure -> #cannotEncode(json.describe(failure))
+    | failure -> #cannotEncode(cbor.describe(failure))
 }
+
+--| What each statement of the query `params` holds gave, or why there is nothing.
+def run
+  : [Async, Http] Client, list(Value) -> #some(list(Statement)) | SurrealError
+  = { client, params ->
+    match call(client, "query", params)
+      | #some(result) ->
+        match rpc.statements(result)
+          | #some(statements) -> #some(statements)
+          | #malformed(why) -> #malformed(why)
+      | e -> e
+  }
 
 --| Runs `text`, SurrealQL of one or more statements, with `variables`, a record whose fields it
   reads as `$name`, or `()` for none, and gives what each statement gave, in order. A statement
   that fails is `#failed` with SurrealDB's message, so that one statement's failure doesn't hide
   the others' results. Pass values as variables rather than writing them into the text.
+
+  The variables are written as `nanyx.cbor` writes a value: a byte array is bytes, a `Time(int)`
+  its nanoseconds, a union case a map from its name to its payload, and a field that is `#none`
+  is left out, as SurrealDB leaves out a field that is `NONE`. To send a record ID, a datetime, a
+  duration or any other [`Value`] as itself, use [`queryWith`].
 export def query
   : [Async, Http, Typed(v)] Client, string, v -> #some(list(Statement)) | SurrealError
   = { client, text, variables ->
     match variablesOf(variables)
-      | #some(vars) ->
-        match call(client, "query", [#string(text), ...vars])
-          | #some(result) ->
-            match rpc.statements(result)
-              | #some(statements) -> #some(statements)
-              | #malformed(why) -> #malformed(why)
-          | e -> e
+      | #some(vars) -> run(client, [#string(text), ...vars])
       | e -> e
   }
 
+--| Runs `text` as [`query`] does, with `variables` given as values, each a name and its value:
+  `queryWith(client, "SELECT * FROM $id", [("id", #record(table = "person", id = #string("ada")))])`.
+export def queryWith
+  : [Async, Http] Client, string, list((string, Value)) -> #some(list(Statement)) | SurrealError
+  = { client, text, variables ->
+    run(client, [#string(text), #object(variables)])
+  }
+
 --| Runs `text` with `variables`, as [`query`] does, and reads what its last statement gave into the
-  type given first, as `nanyx.json` reads one: `queryAs(type list(Person), client, "SELECT * FROM
+  type given first, as `nanyx.cbor` reads one: `queryAs(type list(Person), client, "SELECT * FROM
   person", ())`. When any statement fails, it is `#statementFailed` with the first one's message.
+
+  A type can't hold a [`Value`] as it is, so the result is first made plain: a record ID is read
+  as its text, `"person:ada"`, a datetime as ISO 8601 text, a duration as a `Time(int)`, a UUID
+  and a decimal as text, and `NONE` as null, so an optional field reads it as `#none`. To keep
+  them, use [`query`].
 export def queryAs
   : [Async, Http, Typed(v)] Type(a), Client, string, v -> #some(a) | SurrealError
   = { t, client, text, variables ->
@@ -211,9 +239,9 @@ export def queryAs
           | _ ->
             match list.last(statements)
               | #some(#ok(result)) ->
-                match json.decodeValue(t, result)
+                match cbor.decodeValue(t, value.plain(result))
                   | #some(x) -> #some(x)
-                  | failure -> #cannotDecode(json.describe(failure))
+                  | failure -> #cannotDecode(cbor.describe(failure))
               | _ -> #malformed("the query has no statements")
       | e -> e
   }

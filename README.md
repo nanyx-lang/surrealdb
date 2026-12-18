@@ -3,7 +3,8 @@
 A [SurrealDB](https://surrealdb.com) client for [Nanyx](https://github.com/nanyx-lang/nanyx), written in Nanyx over the
 `Http` context a host provides: it runs under any host that provides `Http`, such as the console host and the HTTP host
 under `nanyx run`. It speaks SurrealDB's [RPC protocol](https://surrealdb.com/docs/reference/protocols/rpc-protocol)
-over HTTP, with JSON, and is tested against SurrealDB 4.1.0.
+over HTTP, with CBOR, so SurrealQL's values come back as they are, and is tested against SurrealDB 4.1.0. It needs
+compiler 0.86.0 or later.
 
 ## Install
 
@@ -13,17 +14,17 @@ In a package:
 nanyx install nanyx.surrealdb
 ```
 
-That adds `(package = "nanyx.surrealdb", from = #version("0.1"))` to the manifest's `dependencies`, locks the version
+That adds `(package = "nanyx.surrealdb", from = #version("0.2"))` to the manifest's `dependencies`, locks the version
 in `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.surrealdb 0.1.0
+::install nanyx.surrealdb 0.2.0
 ```
 
 ## Use
 
 ```nanyx
-::install nanyx.surrealdb 0.1.0
+::install nanyx.surrealdb 0.2.0
 
 import nanyx.surrealdb/surreal as surreal & (Client)
 
@@ -50,16 +51,18 @@ a user of the namespace (`#namespace`) or a user of the database (`#database`), 
 SurrealDB gave back; `withToken` uses a token you already have.
 
 `query(client, text, variables)` runs SurrealQL, one statement or many, and gives what each statement gave, in order,
-as a `Statement`: `#ok(json)` with its result as a `nanyx.json` value, or `#failed(message)`. One statement failing
+as a `Statement`: `#ok(value)` with its result as a `Value`, or `#failed(message)`. One statement failing
 doesn't hide the others' results. `variables` is a record whose fields the query reads as `$name`, or `()` for none:
-pass values as variables rather than writing them into the text. `queryAs(type T, client, text, variables)` reads what
-the last statement gave into `T`, as `nanyx.json` reads one, and fails with the first failed statement's message.
+pass values as variables rather than writing them into the text. `queryWith(client, text, [(name, value), ...])` takes
+its variables as `Value`s, to send a record ID, a datetime or a duration as itself. `queryAs(type T, client, text,
+variables)` reads what the last statement gave into `T`, as `nanyx.cbor` reads one, and fails with the first failed
+statement's message.
 `version(client)` gives the server's version.
 
 Each gives its answer, or why there is none as a `SurrealError`: `#connectionFailed` when the server couldn't be
 reached, `#invalidUrl`, `#timeout`, `#cancelled`, `#unauthorized` when credentials or a token weren't accepted, or a
 call needed them, `#invalidQuery` when SurrealDB can't parse the query, `#rpcError` for any other error SurrealDB sent
-back, `#statementFailed` (from `queryAs`), `#cannotEncode` when the variables can't be written as JSON,
+back, `#statementFailed` (from `queryAs`), `#cannotEncode` when the variables can't be written as CBOR,
 `#cannotDecode` when the result doesn't fit the type, with the path to what didn't, and `#malformed` when what came
 back isn't SurrealDB's answer. None of them crashes the program.
 
@@ -69,20 +72,42 @@ are used, `DEFINE NAMESPACE IF NOT EXISTS shop; DEFINE DATABASE IF NOT EXISTS pe
 
 `nanyx.surrealdb/rpc` writes requests and reads answers, for a client of your own.
 
-## What JSON can't say
+## Values
 
-The package talks to SurrealDB in JSON, which has fewer types than SurrealQL, so it doesn't promise that a value comes
-back as it went in:
+The package talks to SurrealDB in CBOR, with SurrealDB's tags, so a value keeps its SurrealQL type. A `Value`
+(`nanyx.surrealdb/value`) is one of:
 
-- A record ID comes back as a string, `"person:ada"`, and is sent as one: write `type::record($id)` in the query to make
-  a string a record ID.
-- Datetimes, durations, UUIDs and decimals come back as strings, `"2026-01-01T00:00:00Z"`. A field declared `TYPE
-  datetime` refuses a string, so cast it in the query, `<datetime>$at`.
-- `NONE` and `NULL` both come back as `null`.
-- `nanyx.json` reads every number as a `float`, so an integer beyond 2^53 loses precision.
+- `#none` and `#null`, SurrealQL's `NONE` and `NULL`, which are different things
+- `#bool`, `#int`, `#float`, `#string` and `#bytes`
+- `#decimal(text)`, a decimal number's digits, such as `"1.50"`
+- `#datetime(Instant)` and `#duration(Time(int))`, to the nanosecond
+- `#uuid(bytes)`, its 16 bytes; `value.uuidText` writes it as text
+- `#record(table = "person", id = #string("ada"))`, a record ID; `value.recordText` writes it as `person:ada`
+- `#table(name)`, `#array(values)` and `#object(fields)`, whose fields keep their order
+- `#other(cbor)` for what has no case of its own, such as a range, a set or a geometry, as `nanyx.cbor` read it
 
-SurrealDB's CBOR protocol keeps all of these. A later version will speak it, once Nanyx's HTTP requests can carry bytes
-([nanyx#2761](https://github.com/nanyx-lang/nanyx/issues/2761)).
+`query` writes its variables as `nanyx.cbor` writes a record: a byte array is bytes, a field that is `#none` is left
+out, as SurrealDB leaves out a field that is `NONE`, and a `Time(int)` is its nanoseconds, a number, so send a duration,
+a datetime or a record ID with `queryWith`:
+
+```nanyx
+::install nanyx.surrealdb 0.2.0
+
+import nanyx.surrealdb/surreal as surreal & (Client, Value)
+
+def db = surreal.at("http://localhost:8000", "shop", "people")
+
+match surreal.signin(db, #root, "root", "root")
+  | #some(client) ->
+    def ada: Value = #record(table = "person", id = #string("ada"))
+    def visit = "CREATE visit SET who = $who, at = time::now(), stayed = $stayed"
+    println(surreal.queryWith(client, visit, [("who", ada), ("stayed", #duration(90s))]))
+  | e -> println("{e}")
+```
+
+`queryAs` reads into a type of your own, and a type can't hold a `Value`, so it first makes the result plain: a record
+ID becomes its text, `"person:ada"`, a datetime ISO 8601 text, a duration its nanoseconds, which a `Time(int)` field
+reads, a UUID and a decimal their text, and `NONE` null, which an optional field reads as `#none`.
 
 ## Testing without SurrealDB
 
@@ -93,7 +118,7 @@ the query is invalid, `#invalidQuery(message)`. The fake signs in `fake.user` wi
 `fake.token`; it turns away other credentials, and queries without that token, as SurrealDB does.
 
 ```nanyx
-::install nanyx.surrealdb 0.1.0
+::install nanyx.surrealdb 0.2.0
 
 import (
   nanyx.surrealdb/fake as fake
@@ -108,7 +133,7 @@ def count: [Async, Console, Http] () -> () = { _ ->
     | e -> println("{e}")
 }
 
-fake.serve({ _, _ -> #statements([#ok(#number(2.0))]) }, count)
+fake.serve({ _, _ -> #statements([#ok(#int(2))]) }, count)
 
 -- #some(2)
 ```

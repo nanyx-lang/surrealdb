@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    name: Build and test with compiler 0.84.0
+    name: Build and test with compiler 0.86.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.84.0
+          NANYX_VERSION: 0.86.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \
@@ -29,7 +29,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/nanyx.tar.gz" -C "$RUNNER_TEMP/nanyx"
           echo "$RUNNER_TEMP/nanyx" >> "$GITHUB_PATH"
 
-      # The package depends on nanyx.json, which nanyx.lock locks: download it into the package cache.
+      # The package depends on nanyx.cbor, which nanyx.lock locks: download it into the package cache.
       - name: Check the package
         run: |
           nanyx --version
@@ -75,7 +75,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.84.0
+          NANYX_VERSION: 0.86.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \

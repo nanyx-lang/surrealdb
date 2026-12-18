@@ -1,69 +1,77 @@
---| SurrealDB's RPC protocol, as JSON: [`request`] writes the body of a request to `/rpc`, and
+--| SurrealDB's RPC protocol, as CBOR: [`request`] writes the body of a request to `/rpc`, and
   [`response`] reads the body of its answer. Neither sends anything, so they are tested on their
   own; [`surreal`] sends them over `Http`.
 export module rpc
 
-import nanyx.json/json as json & (Json)
+import (
+  nanyx.cbor/cbor as cbor & (Cbor)
+  value as value & (Value)
+)
 
 --| What one statement of a query gave: `#ok` with its result, or `#failed` with SurrealDB's
   message for why it didn't run, such as `An error occurred: boom` for `THROW "boom"`. One
   statement failing doesn't fail the others, unless they are in the same transaction.
-export type Statement = #ok(Json) | #failed(string)
+export type Statement = #ok(Value) | #failed(string)
 
 --| What an answer to an RPC request holds: the method's `#result`, an `#error` SurrealDB sent back,
   with its code, kind (such as `Validation` or `NotAllowed`) and message, or `#malformed` when the
   body isn't an answer, with why.
 export type Answer =
-  | #result(Json)
+  | #result(Value)
   | #error(code: int, kind: string, message: string)
   | #malformed(string)
 
---| The body of a request that calls `method` with `params`: `{"id":1,"method":...,"params":[...]}`.
-  Over HTTP each request is answered on its own, so every request has the id 1.
-export def request: string, list(Json) -> string = { method, params ->
-  json.print(
-    #object([("id", #number(1.0)), ("method", #string(method)), ("params", #array(params))])
+--| The body of a request that calls `method` with `params`: the CBOR map `{"id": 1, "method": ...,
+  "params": [...]}`. Over HTTP each request is answered on its own, so every request has the id 1.
+export def request: string, list(Value) -> Array(UInt8) = { method, params ->
+  cbor.encodeItem(
+    #map(
+      [
+        (#text("id"), #int(1))
+        (#text("method"), #text(method))
+        (#text("params"), #array(list.map(params, value.toCbor)))
+      ]
+    )
   )
 }
 
---| The answer that `body`, the text of a response, holds.
-export def response: string -> Answer = { body ->
-  match json.parse(body)
-    | #some(#object(members)) ->
-      match json.member(members, "error")
-        | #some(#object(error)) -> errorOf(error)
-        | #some(_) -> #malformed("the error isn't an object")
-        | #notFound ->
-          match json.member(members, "result")
-            | #some(result) -> #result(result)
-            | #notFound -> #malformed("the answer has neither a result nor an error")
-    | #some(_) -> #malformed("the answer isn't an object")
-    | #invalidJson(message = message, ...) -> #malformed("the answer isn't JSON: {message}")
+--| The answer that `body`, the bytes of a response, holds.
+export def response: Array(UInt8) -> Answer = { body ->
+  match cbor.decodeItem(body)
+    | #some(item) ->
+      match value.fromCbor(item)
+        | #object(fields) ->
+          match value.member(fields, "error")
+            | #some(#object(error)) -> errorOf(error)
+            | #some(_) -> #malformed("the error isn't an object")
+            | #notFound ->
+              match value.member(fields, "result")
+                | #some(result) -> #result(result)
+                | #notFound -> #malformed("the answer has neither a result nor an error")
+        | _ -> #malformed("the answer isn't a map")
+    | failure -> #malformed("the answer isn't CBOR: {cbor.describe(failure)}")
 }
 
---| The error that the members of an error object describe.
-def errorOf: list((string, Json)) -> Answer = { members ->
+--| The error that the fields of an error map describe.
+def errorOf: list((string, Value)) -> Answer = { fields ->
   def code =
-    match json.member(members, "code")
-      | #some(#number(n)) ->
-        match float.tryToInt(n, #truncate)
-          | #some(i) -> i
-          | #outOfRange -> 0
+    match value.member(fields, "code")
+      | #some(#int(n)) -> n
       | _ -> 0
 
-  #error(code = code, kind = textOf(members, "kind"), message = textOf(members, "message"))
+  #error(code = code, kind = textOf(fields, "kind"), message = textOf(fields, "message"))
 }
 
---| The string member `name` of `members`, or no text when there is none.
-def textOf: list((string, Json)), string -> string = { members, name ->
-  match json.member(members, name)
+--| The string field `name` of `fields`, or no text when there is none.
+def textOf: list((string, Value)), string -> string = { fields, name ->
+  match value.member(fields, name)
     | #some(#string(s)) -> s
     | _ -> ""
 }
 
---| The statements a `query` method's result lists, each an object with a `status` and a `result`,
-  or why the result isn't a list of them.
-export def statements: Json -> #some(list(Statement)) | #malformed(string) = { result ->
+--| The statements a `query` method's result lists, each a map with a `status` and a `result`, or
+  why the result isn't a list of them.
+export def statements: Value -> #some(list(Statement)) | #malformed(string) = { result ->
   match result
     | #array(items) -> statementsOf(items, [])
     | _ -> #malformed("a query's result isn't a list of statements")
@@ -71,25 +79,25 @@ export def statements: Json -> #some(list(Statement)) | #malformed(string) = { r
 
 --| The statements `items` describe, after `done`, the ones before them, last first.
 def statementsOf
-  : list(Json), list(Statement) -> #some(list(Statement)) | #malformed(string)
+  : list(Value), list(Statement) -> #some(list(Statement)) | #malformed(string)
   = { items, done ->
     match items
       | [] -> #some(list.reverse(done))
-      | [#object(members), ...rest] ->
+      | [#object(fields), ...rest] ->
         def result =
-          match json.member(members, "result")
+          match value.member(fields, "result")
             | #some(r) -> r
-            | #notFound -> #null
+            | #notFound -> #none
 
-        match json.member(members, "status")
+        match value.member(fields, "status")
           | #some(#string("OK")) -> statementsOf(rest, [#ok(result), ...done])
           | #some(#string("ERR")) ->
             def message =
               match result
                 | #string(s) -> s
-                | other -> json.print(other)
+                | other -> "{other}"
 
             statementsOf(rest, [#failed(message), ...done])
           | _ -> #malformed("a statement has no status")
-      | _ -> #malformed("a statement isn't an object")
+      | _ -> #malformed("a statement isn't a map")
   }
