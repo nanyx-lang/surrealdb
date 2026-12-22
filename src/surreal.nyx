@@ -21,6 +21,9 @@ export value (Value)
 
 import (
   nanyx/async as (Async)
+  nanyx/crypto as crypto
+  nanyx/encoding as encoding
+  nanyx/memorycache as memorycache & (MemoryCache)
   nanyx.cbor/cbor as cbor
   nanyx.http/client as http & (Http, HttpError)
   nanyx.http/request as (Request)
@@ -224,16 +227,78 @@ export def using: [c, Http] Client, ([c, Surreal] () -> a) -> a = { client, body
   use Surreal(runQuery = { text, variables -> send(client, text, variables) }) in body()
 }
 
+--| How long a token is kept: a little less than the hour SurrealDB makes one last, by default. One
+  that lasts less is refused when it is used again, and replaced.
+def keptFor: Time(int) = 55min
+
+--| The key the token `settings` sign in for is kept under. It says who signs in where, with the
+  password, so that only one who knows it finds the token, and is hashed, so that it doesn't tell it.
+def tokenKey: Settings -> string = { settings ->
+  def parts = [
+    settings.url
+    settings.namespace
+    settings.database
+    "{settings.level}"
+    settings.user
+    settings.password
+  ]
+
+  def written = cbor.encodeItem(#array(parts \map { part -> #text(part) }))
+  "nanyx.surrealdb/token/{encoding.toHex(crypto.sha256(written))}"
+}
+
+--| Signs in as `settings` say, and keeps the token for the next.
+def signIn: [Async, Http, MemoryCache] Settings -> #some(Client) | SurrealError = { settings ->
+  def opened = open(settings)
+
+  match opened
+    | #some(client) ->
+      match client.token
+        | #some(token) -> memorycache.set(tokenKey(settings), token, keptFor)
+        | #none -> ()
+    | _ -> ()
+
+  opened
+}
+
+--| A client with the token kept for `settings`, other than `refused`, which SurrealDB didn't accept,
+  or one that signs in when there is none.
+def signedIn
+  : [Async, Http, MemoryCache] Settings, (#some(string) | #none) -> #some(Client) | SurrealError
+  = { settings, refused ->
+    match memorycache.get(tokenKey(settings))
+      | #some(token) ->
+        if #some(token) == refused
+          then signIn(settings)
+          else #some(at(settings.url, settings.namespace, settings.database) \withToken(token))
+      | #notFound -> signIn(settings)
+  }
+
 --| Signs in as `settings` say, runs `body` with `Surreal` provided from there, and gives what it
   gives, or why signing in failed: `connect(settings) { queryAs(type int, "RETURN 1", ()) }`.
 
-  Signing in is a request of its own, and a slow one, since SurrealDB checks a password slowly on
-  purpose: call `connect` once around the queries that belong together, not once for each.
+  The token SurrealDB gives is kept in the host's `MemoryCache`, so a later call, such as the next
+  request's under the HTTP host, uses it rather than signing in again, which is slow, since
+  SurrealDB checks a password slowly on purpose. When SurrealDB no longer accepts a token, the query
+  it refused is run again once a new one is signed in for. A user whose password is changed in
+  SurrealDB stays signed in until the kept token expires.
 export def connect
-  : [c, Async, Http] Settings, ([c, Surreal] () -> a) -> #some(a) | SurrealError
+  : [c, Async, Http, MemoryCache] Settings, ([c, Surreal] () -> a) -> #some(a) | SurrealError
   = { settings, body ->
-    match open(settings)
-      | #some(client) -> #some(using(client, body))
+    match signedIn(settings, #none)
+      | #some(client) ->
+        use Surreal(
+          runQuery = { text, variables ->
+            match send(client, text, variables)
+              | #unauthorized(why) ->
+                match signedIn(settings, client.token)
+                  | #some(renewed) -> send(renewed, text, variables)
+                  | _ -> #unauthorized(why)
+              | answer -> answer
+          }
+        )
+
+        #some(body())
       | e -> e
   }
 

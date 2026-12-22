@@ -12,6 +12,8 @@ export module fake
 
 import (
   nanyx/async as (Async)
+  nanyx/clock as (Clock)
+  nanyx/memorycache as memorycache & (MemoryCache)
   nanyx.cbor/cbor as cbor
   nanyx.http/client as (Http)
   nanyx.http/request as (Request)
@@ -148,9 +150,15 @@ def respond: [c] Request, ([c] string, Value -> Reply) -> Response = { request, 
 }
 
 --| Runs `body` under an `Http` that answers every request as SurrealDB would, with `answer`
-  answering each query from its text and its variables, and gives what `body` gives.
-export def serve: [c] ([c] string, Value -> Reply), ([c, Http] () -> a) -> a = { answer, body ->
-  use Http(sendRequest = { request -> #some(respond(request, answer)) })
+  answering each query from its text and its variables, and gives what `body` gives. It
+  provides a `MemoryCache` too, which starts empty, for `connect` to keep its token in.
+export def serve
+  : [c] ([c] string, Value -> Reply), ([c, Http, MemoryCache] () -> a) -> a
+  = { answer, body ->
+    use Http(sendRequest = { request -> #some(respond(request, answer)) })
 
-  body()
-}
+    -- A clock that stands still, so that the cache keeps the token for as long as `body` runs.
+    use Clock(now = { _ -> Instant.epoch }, ticks = { _ -> 0s }, sleep = { _ -> () })
+
+    memorycache.fresh { body() }
+  }

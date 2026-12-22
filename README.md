@@ -4,7 +4,7 @@ A [SurrealDB](https://surrealdb.com) client for [Nanyx](https://github.com/nanyx
 `Http` context a host provides: it runs under any host that provides `Http`, such as the console host and the HTTP host
 under `nanyx run`. It speaks SurrealDB's [RPC protocol](https://surrealdb.com/docs/reference/protocols/rpc-protocol)
 over HTTP, with CBOR, so SurrealQL's values come back as they are, and is tested against SurrealDB 4.1.0. It needs
-compiler 0.89.0 or later.
+compiler 0.90.0 or later.
 
 ## Install
 
@@ -14,11 +14,11 @@ In a package:
 nanyx install nanyx.surrealdb
 ```
 
-That adds `(package = "nanyx.surrealdb", from = #version("0.3"))` to the manifest's `dependencies`, locks the version
+That adds `(package = "nanyx.surrealdb", from = #version("0.4"))` to the manifest's `dependencies`, locks the version
 in `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.surrealdb 0.3.0
+::install nanyx.surrealdb 0.4.0
 ```
 
 ## Use
@@ -27,7 +27,7 @@ Code that uses SurrealDB requires the `Surreal` context, and `connect` provides 
 host that lists people:
 
 ```nanyx
-::install nanyx.surrealdb 0.3.0
+::install nanyx.surrealdb 0.4.0
 ::host nanyx.http.host
 
 module main
@@ -54,7 +54,7 @@ def bornBefore: [Async, Surreal] int -> #some(list(Person)) | SurrealError = { y
 }
 
 @entry
-def main: [Async, Http] Request -> Response = { _ ->
+def main: [Async, Http, MemoryCache] Request -> Response = { _ ->
   match surreal.connect(settings) { bornBefore(1900) }
     | #some(#some(people)) -> Response.text(200, people \map { p -> p.name } \string.join(", "))
     | #some(#statementFailed(message)) -> Response.text(500, message)
@@ -64,9 +64,14 @@ def main: [Async, Http] Request -> Response = { _ ->
 
 `surreal.connect(settings) { ... }` signs in, runs a function with `Surreal`, and gives what it gives as `#some`, or why
 signing in failed. The settings name the server, the namespace and database to use, and a user: a root user (`#root`), a
-user of the namespace (`#namespace`) or a user of the database (`#database`). Signing in is a request of its own, and a
-slow one (about 30 ms, where a small query takes 1 or 2), since SurrealDB checks a password slowly on purpose. So call
-`connect` once around the queries that belong together, not once for each.
+user of the namespace (`#namespace`) or a user of the database (`#database`).
+
+Signing in is slow (about 30 ms, where a small query takes 1 or 2), since SurrealDB checks a password slowly on purpose.
+So `connect` keeps the token SurrealDB gives in the host's `MemoryCache`, and under the HTTP host a later request uses
+it rather than signing in again. It keeps a token for 55 minutes, a little less than one lasts by default. When
+SurrealDB stops accepting it sooner, `connect` signs in again and runs the query that was refused once more. A user
+whose password is changed in SurrealDB stays signed in until the kept token expires. In a component, which has no cache,
+each `connect` signs in.
 
 `surreal.open(settings)` signs in and gives a `Client` for a program to keep, and `surreal.using(client) { ... }` runs a
 function with `Surreal` from it. It holds no connection, only the token SurrealDB gave, so there is nothing to close.
@@ -114,7 +119,7 @@ out, as SurrealDB leaves out a field that is `NONE`, and a `Time(int)` is its na
 a datetime or a record ID with `queryWith`:
 
 ```nanyx
-::install nanyx.surrealdb 0.3.0
+::install nanyx.surrealdb 0.4.0
 
 import nanyx.surrealdb/surreal as surreal & (Settings, Value)
 
@@ -145,12 +150,13 @@ reads, a UUID and a decimal their text, and `NONE` null, which an optional field
 
 `nanyx.surrealdb/fake` is a SurrealDB kept in memory. `fake.serve(answer, body)` runs `body` under an `Http` that
 answers every request, so code that uses the client is tested with no server and no network. It doesn't run SurrealQL:
-`answer` is given each query's text and variables and says what each statement gives, `#statements([...])`, or that
-the query is invalid, `#invalidQuery(message)`. The fake signs in `fake.user` with `fake.password` and gives
-`fake.token`; it turns away other credentials, and queries without that token, as SurrealDB does.
+`answer` is given each query's text and variables and says what each statement gives, `#statements([...])`, or that the
+query is invalid, `#invalidQuery(message)`. The fake signs in `fake.user` with `fake.password` and gives `fake.token`;
+it turns away other credentials, and queries without that token, as SurrealDB does. `body` is given a `MemoryCache` too,
+which starts empty; a `@test` imports the context to use it, `import nanyx/memorycache as (MemoryCache)`.
 
 ```nanyx
-::install nanyx.surrealdb 0.3.0
+::install nanyx.surrealdb 0.4.0
 
 import (
   nanyx.surrealdb/fake as fake

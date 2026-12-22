@@ -1,0 +1,126 @@
+--| The token `connect` signs in for: kept for the next call, and replaced when it isn't accepted.
+module tokenTests
+
+import (
+  nanyx/clock as (Clock)
+  nanyx/memorycache as memorycache & (MemoryCache)
+  nanyx.cbor/cbor as cbor
+  nanyx.http/client as (Http)
+  nanyx.http/request as (Request)
+  nanyx.http/response as (Response)
+  nanyx.surrealdb/surreal as surreal & (Settings, Surreal, SurrealError)
+  nanyx.surrealdb/value as value & (Value)
+)
+
+def settings: Settings = (
+  url = "http://localhost:8000"
+  namespace = "shop"
+  database = "orders"
+  level = #root
+  user = "root"
+  password = "root"
+)
+
+--| Whether `request` signs in.
+def isSignin: Request -> bool = { request ->
+  match cbor.decodeItem(request.body)
+    | #some(item) -> cbor.diagnostic(item) \string.contains("signin")
+    | _ -> false
+}
+
+--| An answer with `result`.
+def answering: Value -> Response = { result ->
+  Response(
+    status = 200
+    headers = []
+    body = cbor.encodeItem(value.toCbor(#object([("id", #int(1)), ("result", result)])))
+  )
+}
+
+--| The name of the token the query was sent with, as its one statement's result.
+def tokenUsed: [Async, Surreal] () -> #some(string) | SurrealError = {
+  surreal.queryAs(type string, "RETURN $token", ())
+}
+
+--| What a test does to the server and the time.
+context Server = (
+  --| Has the server accept no token it has given.
+  expireTokens: () -> ()
+  passTime: Time(int) -> ()
+)
+
+--| Runs `body` with an `Http` that is a server which gives a new token for each sign-in, `token 1`
+  first, and accepts only the last, and with an empty cache.
+def withServer: [c] ([c, Http, MemoryCache, Server] () -> ()) -> () = { body ->
+  memory {
+    mut signins = 0
+    mut accepted = ""
+    mut time = 0s
+
+    use Http(
+      sendRequest = { request ->
+        if isSignin(request) then
+          signins := signins + 1
+          accepted := "token {signins}"
+          #some(answering(#string(accepted)))
+        else if request.headers \list.contains(("Authorization", "Bearer {accepted}")) then
+          def statement: Value = #object([("status", #string("OK")), ("result", #string(accepted))])
+
+          #some(answering(#array([statement])))
+        else #some(Response.text(401, "expired"))
+      }
+    )
+
+    use Clock(now = { _ -> Instant.epoch }, ticks = { _ -> time }, sleep = { _ -> () })
+
+    use Server(expireTokens = { _ -> accepted := "none" }, passTime = { by -> time := time + by })
+
+    memorycache.fresh { body() }
+  }
+}
+
+@test
+def `a later connect uses the token an earlier one signed in for` = {
+  withServer {
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+  }
+}
+
+@test
+def `other settings sign in for a token of their own` = {
+  withServer {
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+
+    def other = settings with (password = "other")
+    assert(surreal.connect(other) { tokenUsed() } == #some(#some("token 2")))
+  }
+}
+
+@test
+def `a token is kept for less than the hour it lasts` = {
+  withServer {
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+    passTime(54min)
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+    passTime(1min)
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 2")))
+  }
+}
+
+@test
+def `a query whose token isn't accepted is run again with a new one` = {
+  withServer {
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 1")))
+    expireTokens()
+
+    ignore(
+      surreal.connect(settings) {
+        assert(tokenUsed() == #some("token 2"))
+        assert(tokenUsed() == #some("token 2"))
+      }
+    )
+
+    assert(surreal.connect(settings) { tokenUsed() } == #some(#some("token 2")))
+  }
+}
