@@ -74,12 +74,12 @@ The token expires, after an hour by default, and queries are `#unauthorized` fro
 database)` gives a client that isn't signed in, and `surreal.withToken(client, token)` one that uses a token you already
 have.
 
-`query(text, variables)` runs SurrealQL, one statement or many, and gives what each statement gave, in order,
-as a `Statement`: `#ok(value)` with its result as a `Value`, or `#failed(message)`. One statement failing
-doesn't hide the others' results. `variables` is a record whose fields the query reads as `$name`, or `()` for none:
-pass values as variables rather than writing them into the text. `queryWith(text, [(name, value), ...])` takes
-its variables as `Value`s, to send a record ID, a datetime or a duration as itself. `queryAs(type T, text, variables)` reads what the last statement gave into `T`, as `nanyx.cbor` reads one, and fails with the first failed
-statement's message.
+`query(text, variables)` runs SurrealQL, one statement or many, and gives what each statement gave, in order, as a
+`Statement`: `#ok(value)` with its result as a `Value`, or `#failed(message)`. One statement failing doesn't hide the
+others' results. `variables` is a record whose fields the query reads as `$name`, or `()` for none: pass values as
+variables rather than writing them into the text. `queryWith(text, [(name, value), ...])` takes its variables as
+`Value`s, to send a record ID, a datetime or a duration as itself. `queryAs(type T, text, variables)` reads what the
+last statement gave into `T`, as `nanyx.cbor` reads one, and fails with the first failed statement's message.
 `version(client)` gives the version of a client's server.
 
 Each gives its answer, or why there is none as a `SurrealError`: `#connectionFailed` when the server couldn't be
