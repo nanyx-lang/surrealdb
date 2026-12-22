@@ -92,20 +92,20 @@ def objectOf: list((Cbor, Cbor)), list((string, Value)), Cbor -> Value = { pairs
 --| The value that `inner`, tagged `number`, says, or `#other` with `item`, the whole tagged item,
   when it isn't one of SurrealDB's.
 def taggedOf: int, Cbor, Cbor -> Value = { number, inner, item ->
-  match (number, inner)
-    | (6, _) -> #none
-    | (7, #text(name)) -> #table(name)
-    | (8, #array([#text(table), id])) -> #record(table = table, id = fromCbor(id))
-    | (10, #text(digits)) -> #decimal(digits)
-    | (12, #array(parts)) ->
+  match number, inner
+    | 6, _ -> #none
+    | 7, #text(name) -> #table(name)
+    | 8, #array([#text(table), id]) -> #record(table = table, id = fromCbor(id))
+    | 10, #text(digits) -> #decimal(digits)
+    | 12, #array(parts) ->
       match timeOf(parts)
         | #some(time) -> #datetime(Instant.epoch \Instant.plus(time))
         | #none -> #other(item)
-    | (14, #array(parts)) ->
+    | 14, #array(parts) ->
       match timeOf(parts)
         | #some(time) -> #duration(time)
         | #none -> #other(item)
-    | (37, #bytes(b)) -> #uuid(b)
+    | 37, #bytes(b) -> #uuid(b)
     | _ -> #other(item)
 }
 
@@ -168,7 +168,7 @@ export def recordText: string, Value -> string = { table, id ->
 
 --| `id`, a record's ID, as SurrealQL writes it after the table's name and a colon.
 def idText: Value -> string = {
-  | #string(s) -> (if isPlainId(s) then s else "⟨{s}⟩")
+  | #string(s) -> if isPlainId(s) then s else "⟨{s}⟩"
   | #int(n) -> "{n}"
   | #uuid(b) -> "u'{uuidText(b)}'"
   | #array(items) -> "[{string.join(list.map(items, idText), ", ")}]"

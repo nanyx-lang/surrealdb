@@ -4,7 +4,7 @@ A [SurrealDB](https://surrealdb.com) client for [Nanyx](https://github.com/nanyx
 `Http` context a host provides: it runs under any host that provides `Http`, such as the console host and the HTTP host
 under `nanyx run`. It speaks SurrealDB's [RPC protocol](https://surrealdb.com/docs/reference/protocols/rpc-protocol)
 over HTTP, with CBOR, so SurrealQL's values come back as they are, and is tested against SurrealDB 4.1.0. It needs
-compiler 0.86.0 or later.
+compiler 0.89.0 or later.
 
 ## Install
 
@@ -14,50 +14,73 @@ In a package:
 nanyx install nanyx.surrealdb
 ```
 
-That adds `(package = "nanyx.surrealdb", from = #version("0.2"))` to the manifest's `dependencies`, locks the version
+That adds `(package = "nanyx.surrealdb", from = #version("0.3"))` to the manifest's `dependencies`, locks the version
 in `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.surrealdb 0.2.0
+::install nanyx.surrealdb 0.3.0
 ```
 
 ## Use
 
-```nanyx
-::install nanyx.surrealdb 0.2.0
+Code that uses SurrealDB requires the `Surreal` context, and `connect` provides it. A request handler under the HTTP
+host that lists people:
 
-import nanyx.surrealdb/surreal as surreal & (Client)
+```nanyx
+::install nanyx.surrealdb 0.3.0
+::host nanyx.http.host
+
+module main
+
+import nanyx.surrealdb/surreal as surreal & (Settings, Surreal, SurrealError)
 
 type Person = (name: string, born: int)
 
-def db = surreal.at("http://localhost:8000", "shop", "people")
+def settings: Settings = (
+  url = "http://localhost:8000"
+  namespace = "shop"
+  database = "people"
+  level = #root
+  user = "root"
+  password = "root"
+)
 
-def ada = (name = "Ada", born = 1815)
-def before = "SELECT name, born FROM person WHERE born < $year"
+def bornBefore: [Async, Surreal] int -> #some(list(Person)) | SurrealError = { year ->
+  surreal.queryAs(
+    type list(Person)
+    "SELECT name, born FROM person WHERE born < $year"
+    (year = year)
+  )
+}
 
-match surreal.signin(db, #root, "root", "root")
-  | #some(client) ->
-    ignore(surreal.query(client, "CREATE person CONTENT $person", (person = ada)))
-
-    match surreal.queryAs(type list(Person), client, before, (year = 1900))
-      | #some(people) -> (for people | p -> println("{p.name}, born {p.born}"))
-      | e -> println("{e}")
-  | e -> println("{e}")
+@entry
+def main: [Async, Http] Request -> Response = { _ ->
+  match surreal.connect(settings) { bornBefore(1900) }
+    | #some(#some(people)) -> Response.text(200, people \map { p -> p.name } \string.join(", "))
+    | #some(#statementFailed(message)) -> Response.text(500, message)
+    | _ -> Response.text(503, "SurrealDB isn't answering")
+}
 ```
 
-`surreal.at(url, namespace, database)` names a server and the namespace and database to use. It opens no connection:
-over HTTP each call is a request of its own. `signin(client, level, user, password)` signs in as a root user (`#root`),
-a user of the namespace (`#namespace`) or a user of the database (`#database`), and gives a client carrying the token
-SurrealDB gave back; `withToken` uses a token you already have.
+`surreal.connect(settings) { ... }` signs in, runs a function with `Surreal`, and gives what it gives as `#some`, or why
+signing in failed. The settings name the server, the namespace and database to use, and a user: a root user (`#root`), a
+user of the namespace (`#namespace`) or a user of the database (`#database`). Signing in is a request of its own, and a
+slow one (about 30 ms, where a small query takes 1 or 2), since SurrealDB checks a password slowly on purpose. So call
+`connect` once around the queries that belong together, not once for each.
 
-`query(client, text, variables)` runs SurrealQL, one statement or many, and gives what each statement gave, in order,
-as a `Statement`: `#ok(value)` with its result as a `Value`, or `#failed(message)`. One statement failing
-doesn't hide the others' results. `variables` is a record whose fields the query reads as `$name`, or `()` for none:
-pass values as variables rather than writing them into the text. `queryWith(client, text, [(name, value), ...])` takes
-its variables as `Value`s, to send a record ID, a datetime or a duration as itself. `queryAs(type T, client, text,
-variables)` reads what the last statement gave into `T`, as `nanyx.cbor` reads one, and fails with the first failed
-statement's message.
-`version(client)` gives the server's version.
+`surreal.open(settings)` signs in and gives a `Client` for a program to keep, and `surreal.using(client) { ... }` runs a
+function with `Surreal` from it. It holds no connection, only the token SurrealDB gave, so there is nothing to close.
+The token expires, after an hour by default, and queries are `#unauthorized` from then on. `surreal.at(url, namespace,
+database)` gives a client that isn't signed in, and `surreal.withToken(client, token)` one that uses a token you already
+have.
+
+`query(text, variables)` runs SurrealQL, one statement or many, and gives what each statement gave, in order, as a
+`Statement`: `#ok(value)` with its result as a `Value`, or `#failed(message)`. One statement failing doesn't hide the
+others' results. `variables` is a record whose fields the query reads as `$name`, or `()` for none: pass values as
+variables rather than writing them into the text. `queryWith(text, [(name, value), ...])` takes its variables as
+`Value`s, to send a record ID, a datetime or a duration as itself. `queryAs(type T, text, variables)` reads what the
+last statement gave into `T`, as `nanyx.cbor` reads one, and fails with the first failed statement's message.
+`version(client)` gives the version of a client's server.
 
 Each gives its answer, or why there is none as a `SurrealError`: `#connectionFailed` when the server couldn't be
 reached, `#invalidUrl`, `#timeout`, `#cancelled`, `#unauthorized` when credentials or a token weren't accepted, or a
@@ -91,18 +114,27 @@ out, as SurrealDB leaves out a field that is `NONE`, and a `Time(int)` is its na
 a datetime or a record ID with `queryWith`:
 
 ```nanyx
-::install nanyx.surrealdb 0.2.0
+::install nanyx.surrealdb 0.3.0
 
-import nanyx.surrealdb/surreal as surreal & (Client, Value)
+import nanyx.surrealdb/surreal as surreal & (Settings, Value)
 
-def db = surreal.at("http://localhost:8000", "shop", "people")
+def settings: Settings = (
+  url = "http://localhost:8000"
+  namespace = "shop"
+  database = "people"
+  level = #root
+  user = "root"
+  password = "root"
+)
 
-match surreal.signin(db, #root, "root", "root")
-  | #some(client) ->
-    def ada: Value = #record(table = "person", id = #string("ada"))
-    def visit = "CREATE visit SET who = $who, at = time::now(), stayed = $stayed"
-    println(surreal.queryWith(client, visit, [("who", ada), ("stayed", #duration(90s))]))
-  | e -> println("{e}")
+def ada: Value = #record(table = "person", id = #string("ada"))
+def visit = "CREATE visit SET who = $who, at = time::now(), stayed = $stayed"
+
+println(
+  surreal.connect(settings) {
+    surreal.queryWith(visit, [("who", ada), ("stayed", #duration(90s))])
+  }
+)
 ```
 
 `queryAs` reads into a type of your own, and a type can't hold a `Value`, so it first makes the result plain: a record
@@ -118,35 +150,49 @@ the query is invalid, `#invalidQuery(message)`. The fake signs in `fake.user` wi
 `fake.token`; it turns away other credentials, and queries without that token, as SurrealDB does.
 
 ```nanyx
-::install nanyx.surrealdb 0.2.0
+::install nanyx.surrealdb 0.3.0
 
 import (
   nanyx.surrealdb/fake as fake
-  nanyx.surrealdb/surreal as surreal & (Client)
+  nanyx.surrealdb/surreal as surreal & (Settings)
 )
 
-def count: [Async, Console, Http] () -> () = { _ ->
-  def db = surreal.at("http://localhost:8000", "shop", "people")
+def settings: Settings = (
+  url = "http://localhost:8000"
+  namespace = "shop"
+  database = "people"
+  level = #root
+  user = fake.user
+  password = fake.password
+)
 
-  match surreal.signin(db, #root, fake.user, fake.password)
-    | #some(client) -> println(surreal.queryAs(type int, client, "RETURN count(person)", ()))
-    | e -> println("{e}")
+fake.serve({ _, _ -> #statements([#ok(#int(2))]) }) {
+  println(surreal.connect(settings) { surreal.queryAs(type int, "RETURN count(person)", ()) })
 }
 
-fake.serve({ _, _ -> #statements([#ok(#int(2))]) }, count)
+-- #some(#some(2))
+```
 
--- #some(2)
+A test can also provide a `Surreal` of its own, which answers as the test needs:
+
+```nanyx
+@test
+def `people SurrealDB fails to read are an error` = {
+  use Surreal(runQuery = { _, _ -> #timeout })
+  assert(bornBefore(1900) == #timeout)
+}
 ```
 
 ## Tests
 
-`tests/run.sh` runs each script in `tests` with `nanyx run` and compares what it prints with its `.expected` file.
-Those scripts use `fake.serve`, so no SurrealDB is needed. `tests/run.sh tests/live` runs the scripts in `tests/live`
-against a real SurrealDB on `localhost:8000`, whose root user is `root` with the password `root`:
+`nanyx test .` runs the package's tests, in `tests`, with no server: they check the RPC protocol, and the client against
+the fake. The test host has no network, so the tests that need a real SurrealDB are scripts, in `tests/live`:
+`tests/run.sh` runs each with `nanyx run` and compares what it prints with its `.expected` file, as CI does. They need a
+server on `localhost:8000` whose root user is `root` with the password `root`:
 
 ```bash
 docker run --rm -d -p 8000:8000 --name nyx-surrealdb surrealdb/surrealdb:v4.1.0 start --user root --pass root memory
-tests/run.sh tests/live
+tests/run.sh
 docker stop nyx-surrealdb
 ```
 

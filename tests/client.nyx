@@ -1,0 +1,140 @@
+--| The client against the fake SurrealDB: signing in, what queries give, and the errors.
+module clientTests
+
+import (
+  nanyx.http/client as (Http)
+  nanyx.surrealdb/fake as fake
+  nanyx.surrealdb/surreal as surreal & (Client, Settings, Surreal, SurrealError, Value)
+)
+
+def settings: Settings = (
+  url = "http://localhost:8000/"
+  namespace = "shop"
+  database = "orders"
+  level = #root
+  user = fake.user
+  password = fake.password
+)
+
+def notSignedIn: string =
+  "Anonymous access not allowed: Not enough permissions to perform this action"
+
+def refused: string = "There was a problem with authentication"
+
+--| Answers with the query's text, a failure, then the variables it was sent.
+def echo: string, Value -> fake.Reply = { text, variables ->
+  #statements([#ok(#string(text)), #failed("An error occurred: boom"), #ok(variables)])
+}
+
+--| Runs `body` signed in to a fake whose queries `answer` answers.
+def withFake
+  : [Async] (string, Value -> fake.Reply), ([Async, Surreal] () -> ()) -> ()
+  = { answer, body ->
+    fake.serve(answer) {
+      assert(surreal.connect(settings) { body() } == ok)
+    }
+  }
+
+@test
+def `a query gives each statement's result in order, a failed one among them` = {
+  withFake(echo) {
+    assert(
+      surreal.query("RETURN 1", ()) ==
+        #some([#ok(#string("RETURN 1")), #failed("An error occurred: boom"), #ok(#object([]))])
+    )
+  }
+}
+
+-- A field that is #none isn't sent, as SurrealDB leaves out a field that is NONE.
+type Person = (name: string, tags: list(string), nickname: #some(string) | #none)
+
+@test
+def `a query's variables are the fields of a record` = {
+  withFake(echo) {
+    def ada = Person(name = "Ada", tags = ["maths"], nickname = #none)
+
+    def sent: Value = #object(
+      [("person", #object([("name", #string("Ada")), ("tags", #array([#string("maths")]))]))]
+    )
+
+    match surreal.query("CREATE person CONTENT $person", (person = ada))
+      | #some([_, _, #ok(variables)]) -> assert(variables == sent)
+      | other -> crash("query gave {other}")
+
+    assert(surreal.query("RETURN $x", 5) == #cannotEncode("the variables aren't a record"))
+  }
+}
+
+@test
+def `queryWith sends record IDs, datetimes and durations as themselves` = {
+  withFake(echo) {
+    def variables: list((string, Value)) = [
+      ("id", #record(table = "person", id = #string("ada")))
+      ("at", #datetime(Instant.epoch \Instant.plus(1_000_000_000s + 5ns)))
+      ("for", #duration(90s))
+    ]
+
+    match surreal.queryWith("UPDATE $id SET seen = $at, for = $for", variables)
+      | #some([_, _, #ok(sent)]) -> assert(sent == #object(variables))
+      | other -> crash("queryWith gave {other}")
+  }
+}
+
+@test
+def `connect gives what its function gives, or why signing in failed` = {
+  fake.serve(echo) {
+    assert(surreal.connect(settings) { 5 } == #some(5))
+
+    def wrong = surreal.connect(settings with (password = "wrong")) { crash("it ran") }
+    assert(wrong == #unauthorized(refused))
+  }
+}
+
+@test
+def `a client that is opened is used until its token isn't accepted` = {
+  fake.serve(echo) {
+    match surreal.open(settings with (level = #database))
+      | #some(client) ->
+        assert("{client}" == "http://localhost:8000 (shop/orders)")
+        assert(surreal.token(client) == #some(fake.token))
+        surreal.using(client) { assert(surreal.query("RETURN 1", ()) is #some(_)) }
+        surreal.using(client) { assert(surreal.query("RETURN 2", ()) is #some(_)) }
+
+        surreal.using(surreal.withToken(client, "expired")) {
+          assert(surreal.query("RETURN 1", ()) == #unauthorized(refused))
+        }
+      | e -> crash("open gave {e}")
+  }
+}
+
+@test
+def `a client that isn't signed in asks the version and can't query` = {
+  fake.serve(echo) {
+    def client = surreal.at("http://localhost:8000", "shop", "orders")
+    assert(surreal.token(client) == #none)
+    assert(surreal.version(client) == #some(fake.version))
+
+    surreal.using(client) {
+      assert(surreal.query("RETURN 1", ()) == #unauthorized(notSignedIn))
+    }
+  }
+}
+
+@test
+def `a server that can't be reached is connectionFailed` = {
+  use Http(sendRequest = { _ -> #connectionFailed("refused") })
+  assert(surreal.connect(settings) { () } == #connectionFailed("refused"))
+}
+
+--| How many people there are, or `0` when SurrealDB can't say.
+def countPeople: [Async, Surreal] () -> int = {
+  match surreal.queryAs(type int, "RETURN count(SELECT * FROM person)", ())
+    | #some(n) -> n
+    | _ -> 0
+}
+
+@test
+def `a test provides a Surreal of its own` = {
+  use Surreal(runQuery = { _, _ -> #some([#ok(#int(2))]) })
+  assert(countPeople() == 2)
+}

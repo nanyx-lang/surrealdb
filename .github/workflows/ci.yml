@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    name: Build and test with compiler 0.86.0
+    name: Build and test with compiler 0.89.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.86.0
+          NANYX_VERSION: 0.89.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \
@@ -40,7 +40,7 @@ jobs:
         run: nanyx format --check src tests tests/live
 
       - name: Run the tests against the fake SurrealDB
-        run: tests/run.sh
+        run: nanyx test .
 
       # The live tests run against a real SurrealDB, the version the README says the package is tested with.
       - name: Start SurrealDB
@@ -54,7 +54,7 @@ jobs:
           exit 1
 
       - name: Run the tests against SurrealDB
-        run: tests/run.sh tests/live
+        run: tests/run.sh
 
       - name: Pack the package
         run: nanyx pack .
@@ -75,7 +75,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.86.0
+          NANYX_VERSION: 0.89.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \

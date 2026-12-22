@@ -3,11 +3,14 @@
   SurrealDB's RPC protocol over HTTP, with CBOR, so its values come back as they are: a record
   ID, a datetime or `NONE` is a [`Value`] of its own.
 
-  [`at`] names a server, a namespace and a database, and [`signin`] signs in, giving a client that
-  carries the token SurrealDB gave back. [`query`] runs SurrealQL, with variables given as a
-  record, and gives what each statement gave; [`queryWith`] takes its variables as values, and
-  [`queryAs`] reads what the last statement gave into a type of your own. [`version`] asks the server's version. Each gives its answer, or why there is none
-  as a [`SurrealError`], and none of them crashes the program.
+  Code that uses SurrealDB requires the [`Surreal`] context, and the functions here run SurrealQL
+  on it: [`query`], with variables given as a record, gives what each statement gave;
+  [`queryWith`] takes its variables as values; and [`queryAs`] reads what the last statement gave
+  into a type of your own. Each gives its answer, or why there is none as a [`SurrealError`], and
+  none of them crashes the program.
+
+  [`connect`] signs in and provides `Surreal`, and is what a request handler uses. [`open`] signs in
+  and gives a [`Client`] to keep, which [`using`] provides `Surreal` from.
 
   Over HTTP each request is answered on its own: nothing a statement such as `USE` or `LET`
   changes lasts past the query it is in, and a transaction is one query, `BEGIN; ...; COMMIT`.
@@ -27,13 +30,27 @@ import (
 )
 
 --| A SurrealDB server, the namespace and database it uses, and the token it signed in with, if
-  any. [`at`] makes one and [`signin`] signs it in. It holds no connection: each call is a request
-  of its own.
+  any. [`open`] makes one that is signed in, and [`at`] one that isn't. It holds no connection, so
+  there is none to close: each query is a request of its own.
 export type Client = private (
   url: string
   namespace: string
   database: string
   token: #some(string) | #none
+)
+
+--| Who signs in: a root user, a user of the namespace, or a user of the database.
+export type Level = #root | #namespace | #database
+
+--| Where a server is and who signs in to it: its URL, such as `"http://localhost:8000"`, the
+  namespace and database to use, and the user, with what they are a user of and their password.
+export type Settings = (
+  url: string
+  namespace: string
+  database: string
+  level: Level
+  user: string
+  password: string
 )
 
 --| Why a call has no answer: the server couldn't be reached (with what the system said), the URL
@@ -55,6 +72,15 @@ export type SurrealError =
   | #cannotDecode(string)
   | #malformed(string)
 
+--| A database to run SurrealQL on: [`connect`] and [`using`] provide it from a server, and a test
+  can provide one of its own, with `use Surreal(...)`. [`query`], [`queryWith`] and [`queryAs`] are
+  how to call it.
+export context Surreal = (
+  --| Runs SurrealQL of one or more statements, with the variables it reads as `$name`, and gives
+    what each statement gave, in order.
+  runQuery: [Async] (string, list((string, Value))) -> #some(list(Statement)) | SurrealError
+)
+
 --| The server, namespace and database `client` uses, such as
   `http://localhost:8000 (shop/orders)`, without its token.
 export def Client.toString: Client -> string = { client ->
@@ -65,8 +91,11 @@ export def Client.toString: Client -> string = { client ->
   request that needs them has none.
 def notAllowed: int = -32002
 
+-- A client
+
 --| A client for the SurrealDB server at `url`, such as `"http://localhost:8000"`, using the
-  namespace and database given next. It isn't signed in: [`signin`] signs it in.
+  namespace and database given next. It isn't signed in: [`withToken`] gives it a token, and
+  [`open`] makes one that is signed in.
 export def at: string, string, string -> Client = { url, namespace, database ->
   Client(
     url = string.removeSuffix(url, "/")
@@ -76,7 +105,7 @@ export def at: string, string, string -> Client = { url, namespace, database ->
   )
 }
 
---| `client`, using the token given, such as one an earlier [`signin`] gave, rather than signing in.
+--| `client`, using the token given, such as one an earlier [`open`] gave, rather than signing in.
 export def withToken: Client, string -> Client = { client, token ->
   client with (token = #some(token))
 }
@@ -141,33 +170,33 @@ def resultOf: Answer -> #some(Value) | SurrealError = {
   | #malformed(why) -> #malformed(why)
 }
 
---| Who signs in: a root user, a user of the client's namespace, or a user of its database.
-export type Level = #root | #namespace | #database
+--| Signs in to the server `settings` name, and gives a client carrying the token SurrealDB gives
+  back, or `#unauthorized` when the user and password aren't accepted. The token expires, after an
+  hour unless the user is defined otherwise, and what the client runs is then `#unauthorized`.
+export def open: [Async, Http] Settings -> #some(Client) | SurrealError = { settings ->
+  def client = at(settings.url, settings.namespace, settings.database)
 
---| Signs `client` in as the user named next, with the password after it, at `level`, and gives the
-  client carrying the token SurrealDB gives back, or `#unauthorized` when they aren't accepted.
-export def signin
-  : [Async, Http] Client, Level, string, string -> #some(Client) | SurrealError
-  = { client, level, user, pass ->
-    def credentials: list((string, Value)) = [("user", #string(user)), ("pass", #string(pass))]
+  def scope: list((string, Value)) =
+    match settings.level
+      | #root -> []
+      | #namespace -> [("ns", #string(settings.namespace))]
+      | #database -> [("ns", #string(settings.namespace)), ("db", #string(settings.database))]
 
-    def scope =
-      match level
-        | #root -> []
-        | #namespace -> [("ns", #string(client.namespace))]
-        | #database -> [("ns", #string(client.namespace)), ("db", #string(client.database))]
+  def credentials: Value = #object(
+    [("user", #string(settings.user)), ("pass", #string(settings.password)), ...scope]
+  )
 
-    match call(client, "signin", [#object([...credentials, ...scope])])
-      | #some(#string(token)) -> #some(withToken(client, token))
-      | #some(#object(fields)) ->
-        match value.member(fields, "access")
-          | #some(#string(token)) -> #some(withToken(client, token))
-          | _ -> #malformed("signin gave no token")
-      | #some(_) -> #malformed("signin gave no token")
-      | e -> e
-  }
+  match call(client, "signin", [credentials])
+    | #some(#string(token)) -> #some(withToken(client, token))
+    | #some(#object(fields)) ->
+      match value.member(fields, "access")
+        | #some(#string(token)) -> #some(withToken(client, token))
+        | _ -> #malformed("signin gave no token")
+    | #some(_) -> #malformed("signin gave no token")
+    | e -> e
+}
 
---| The version of the server, such as `"surrealdb-4.1.0"`.
+--| The version of `client`'s server, such as `"surrealdb-4.1.0"`. It needs no signing in.
 export def version: [Async, Http] Client -> #some(string) | SurrealError = { client ->
   match call(client, "version", [])
     | #some(#string(v)) -> #some(v)
@@ -175,26 +204,51 @@ export def version: [Async, Http] Client -> #some(string) | SurrealError = { cli
     | e -> e
 }
 
---| `variables` written as CBOR, a map, or no map for `()`.
-def variablesOf: [Typed(v)] v -> #some(list(Value)) | SurrealError = { variables ->
-  match cbor.encodeValue(variables)
-    | #some(#map(pairs)) -> #some([value.fromCbor(#map(pairs))])
-    | #some(#null) -> #some([])
-    | #some(_) -> #cannotEncode("the variables aren't a record")
-    | failure -> #cannotEncode(cbor.describe(failure))
-}
-
---| What each statement of the query `params` holds gave, or why there is nothing.
-def run
-  : [Async, Http] Client, list(Value) -> #some(list(Statement)) | SurrealError
-  = { client, params ->
-    match call(client, "query", params)
+--| What each statement of `text`, run on `client` with `variables`, gave, or why there is nothing.
+def send
+  : [Async, Http] Client, string, list((string, Value)) -> #some(list(Statement)) | SurrealError
+  = { client, text, variables ->
+    match call(client, "query", [#string(text), #object(variables)])
       | #some(result) ->
         match rpc.statements(result)
           | #some(statements) -> #some(statements)
           | #malformed(why) -> #malformed(why)
       | e -> e
   }
+
+-- Providing `Surreal`
+
+--| Runs `body` with `Surreal` provided from `client`, and gives what it gives:
+  `using(client) { query("RETURN 1", ()) }`.
+export def using: [c, Http] Client, ([c, Surreal] () -> a) -> a = { client, body ->
+  use Surreal(runQuery = { text, variables -> send(client, text, variables) }) in body()
+}
+
+--| Signs in as `settings` say, runs `body` with `Surreal` provided from there, and gives what it
+  gives, or why signing in failed: `connect(settings) { queryAs(type int, "RETURN 1", ()) }`.
+
+  Signing in is a request of its own, and a slow one, since SurrealDB checks a password slowly on
+  purpose: call `connect` once around the queries that belong together, not once for each.
+export def connect
+  : [c, Async, Http] Settings, ([c, Surreal] () -> a) -> #some(a) | SurrealError
+  = { settings, body ->
+    match open(settings)
+      | #some(client) -> #some(using(client, body))
+      | e -> e
+  }
+
+-- Queries
+
+--| `variables` as values, by the names of its fields, or none for `()`.
+def variablesOf: [Typed(v)] v -> #some(list((string, Value))) | SurrealError = { variables ->
+  match cbor.encodeValue(variables)
+    | #some(#null) -> #some([])
+    | #some(item) ->
+      match value.fromCbor(item)
+        | #object(fields) -> #some(fields)
+        | _ -> #cannotEncode("the variables aren't a record")
+    | failure -> #cannotEncode(cbor.describe(failure))
+}
 
 --| Runs `text`, SurrealQL of one or more statements, with `variables`, a record whose fields it
   reads as `$name`, or `()` for none, and gives what each statement gave, in order. A statement
@@ -206,33 +260,33 @@ def run
   is left out, as SurrealDB leaves out a field that is `NONE`. To send a record ID, a datetime, a
   duration or any other [`Value`] as itself, use [`queryWith`].
 export def query
-  : [Async, Http, Typed(v)] Client, string, v -> #some(list(Statement)) | SurrealError
-  = { client, text, variables ->
+  : [Async, Surreal, Typed(v)] string, v -> #some(list(Statement)) | SurrealError
+  = { text, variables ->
     match variablesOf(variables)
-      | #some(vars) -> run(client, [#string(text), ...vars])
+      | #some(values) -> runQuery(text, values)
       | e -> e
   }
 
 --| Runs `text` as [`query`] does, with `variables` given as values, each a name and its value:
-  `queryWith(client, "SELECT * FROM $id", [("id", #record(table = "person", id = #string("ada")))])`.
+  `queryWith("SELECT * FROM $id", [("id", #record(table = "person", id = #string("ada")))])`.
 export def queryWith
-  : [Async, Http] Client, string, list((string, Value)) -> #some(list(Statement)) | SurrealError
-  = { client, text, variables ->
-    run(client, [#string(text), #object(variables)])
+  : [Async, Surreal] string, list((string, Value)) -> #some(list(Statement)) | SurrealError
+  = { text, variables ->
+    runQuery(text, variables)
   }
 
 --| Runs `text` with `variables`, as [`query`] does, and reads what its last statement gave into the
-  type given first, as `nanyx.cbor` reads one: `queryAs(type list(Person), client, "SELECT * FROM
-  person", ())`. When any statement fails, it is `#statementFailed` with the first one's message.
+  type given first, as `nanyx.cbor` reads one: `queryAs(type list(Person), "SELECT * FROM person",
+  ())`. When any statement fails, it is `#statementFailed` with the first one's message.
 
   A type can't hold a [`Value`] as it is, so the result is first made plain: a record ID is read
   as its text, `"person:ada"`, a datetime as ISO 8601 text, a duration as a `Time(int)`, a UUID
   and a decimal as text, and `NONE` as null, so an optional field reads it as `#none`. To keep
   them, use [`query`].
 export def queryAs
-  : [Async, Http, Typed(v)] Type(a), Client, string, v -> #some(a) | SurrealError
-  = { t, client, text, variables ->
-    match query(client, text, variables)
+  : [Async, Surreal, Typed(v)] Type(a), string, v -> #some(a) | SurrealError
+  = { t, text, variables ->
+    match query(text, variables)
       | #some(statements) ->
         match list.find(statements, { s -> s is #failed(_) })
           | #some(#failed(message)) -> #statementFailed(message)

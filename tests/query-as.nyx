@@ -1,0 +1,92 @@
+--| queryAs: the last statement's result read into a type, and why it can't be.
+module queryAsTests
+
+import nanyx.surrealdb/surreal as surreal & (Statement, Surreal, Value)
+
+type Person = (name: string, born: int)
+
+type Visit = (
+  id: string
+  at: string
+  stayed: Time(int)
+  key: string
+  price: string
+  note: #some(string) | #none
+)
+
+def ada: Value = #object(
+  [
+    ("name", #string("Ada"))
+    ("born", #int(1815))
+    ("id", #record(table = "person", id = #string("ada")))
+  ]
+)
+
+def visit: Value = #object(
+  [
+    ("id", #record(table = "visit", id = #array([#string("Ada Lovelace"), #int(1)])))
+    ("at", #datetime(Instant.epoch \Instant.plus(1_000_000_000s)))
+    ("stayed", #duration(90s))
+    ("key", #uuid(string.toUtf8("0123456789abcdef")))
+    ("price", #decimal("1.50"))
+    ("note", #none)
+  ]
+)
+
+--| Runs `body` with a `Surreal` whose every query gives `statements`.
+def giving: [c] list(Statement), ([c, Surreal] () -> a) -> a = { statements, body ->
+  use Surreal(runQuery = { _, _ -> #some(statements) }) in body()
+}
+
+@test
+def `the last statement is read` = {
+  giving([#ok(#null), #ok(#array([ada]))]) {
+    assert(surreal.queryAs(type list(Person), "people", ()) == #some([(name = "Ada", born = 1815)]))
+  }
+}
+
+@test
+def `record IDs, datetimes, UUIDs and decimals are read as text, and durations as times` = {
+  def expected: Visit = (
+    id = "visit:[⟨Ada Lovelace⟩, 1]"
+    at = "2001-09-09T01:46:40Z"
+    stayed = 90s
+    key = "30313233-3435-3637-3839-616263646566"
+    price = "1.50"
+    note = #none
+  )
+
+  giving([#ok(#array([visit]))]) {
+    assert(surreal.queryAs(type list(Visit), "visits", ()) == #some([expected]))
+  }
+}
+
+@test
+def `any statement that failed is statementFailed, with the first one's message` = {
+  giving([#failed("first"), #failed("second"), #ok(#array([ada]))]) {
+    assert(surreal.queryAs(type list(Person), "failing", ()) == #statementFailed("first"))
+  }
+}
+
+@test
+def `a result that doesn't fit the type says where` = {
+  giving([#ok(#array([#object([("name", #string("Bob")), ("born", #string("1990"))])]))]) {
+    assert(
+      surreal.queryAs(type list(Person), "wrong", ()) ==
+        #cannotDecode("[0].born: Expected an integer, found a text string")
+    )
+  }
+}
+
+@test
+def `a query with no statements is malformed` = {
+  giving([]) {
+    assert(surreal.queryAs(type list(Person), "", ()) == #malformed("the query has no statements"))
+  }
+}
+
+@test
+def `an invalid query is invalidQuery` = {
+  use Surreal(runQuery = { _, _ -> #invalidQuery("Parse error") })
+  assert(surreal.queryAs(type int, "SELECT * FROM", ()) == #invalidQuery("Parse error"))
+}
