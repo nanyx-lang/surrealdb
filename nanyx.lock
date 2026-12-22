@@ -2,5 +2,5 @@
 version = 1
 packages = [
   (package = "nanyx.cbor", version = "0.2.0", sha256 = "bcf5627222a7a5a49d93aeb7af7f704017f61535fe83e34eb29809e82e5240e5", dependencies = [])
-  (package = "nanyx.http", version = "0.89.0", sha256 = "d8b57982c6d5e24c99fa43cf322dd74ff5c045d15ff9a0aa989ac5fb11b14352", dependencies = [])
+  (package = "nanyx.http", version = "0.90.0", sha256 = "3f6d3bb799432bd700408506bcfb07cc5c68de76d5ed3cc322004dd51129b9f0", dependencies = [])
 ]

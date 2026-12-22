@@ -2,6 +2,8 @@
 module clientTests
 
 import (
+  nanyx/clock as (Clock)
+  nanyx/memorycache as memorycache & (MemoryCache)
   nanyx.http/client as (Http)
   nanyx.surrealdb/fake as fake
   nanyx.surrealdb/surreal as surreal & (Client, Settings, Surreal, SurrealError, Value)
@@ -123,7 +125,11 @@ def `a client that isn't signed in asks the version and can't query` = {
 @test
 def `a server that can't be reached is connectionFailed` = {
   use Http(sendRequest = { _ -> #connectionFailed("refused") })
-  assert(surreal.connect(settings) { () } == #connectionFailed("refused"))
+  use Clock(now = { _ -> Instant.epoch }, ticks = { _ -> 0s }, sleep = { _ -> () })
+
+  memorycache.fresh {
+    assert(surreal.connect(settings) { () } == #connectionFailed("refused"))
+  }
 }
 
 --| How many people there are, or `0` when SurrealDB can't say.

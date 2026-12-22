@@ -3,7 +3,10 @@
   [`fromCbor`] reads one from a CBOR item and [`toCbor`] writes one, with SurrealDB's tags.
 export module value
 
-import nanyx.cbor/cbor as cbor & (Cbor)
+import (
+  nanyx/encoding as encoding
+  nanyx.cbor/cbor as cbor & (Cbor)
+)
 
 --| A value SurrealDB sends or is sent. `#none` is SurrealQL's `NONE`, the absence of a value, and
   `#null` its `NULL`. A `#decimal` is the number's text, such as `"1.5"`, and a `#uuid` its 16
@@ -129,23 +132,9 @@ export def toCbor: Value -> Cbor = {
   | #other(item) -> item
 }
 
--- The hexadecimal digits.
-def hexDigits: string = "0123456789abcdef"
-
---| `byte` as two hexadecimal digits.
-def hexOf: UInt8 -> string = { byte ->
-  def n = UInt8.toInt(byte)
-
-  "{string.substring(hexDigits, start = n // 16, length = 1)}{string.substring(
-    hexDigits
-    start = n % 16
-    length = 1
-  )}"
-}
-
 --| The UUID whose bytes are `b` as it is written, `01a28b76-baea-75d9-8b00-34f6c62fe0e0`.
 export def uuidText: Array(UInt8) -> string = { b ->
-  def hex = string.concat(list.map(array.toList(b), hexOf))
+  def hex = encoding.toHex(b)
 
   if string.length(hex) != 32 then hex else
     def part = { start, length -> string.substring(hex, start = start, length = length) }
