@@ -3,73 +3,75 @@
 ::install nanyx.surrealdb ./nanyx.surrealdb
 ::install nanyx.cbor 0.2.0
 
-import nanyx.surrealdb/surreal as surreal & (Client)
+import nanyx.surrealdb/surreal as surreal & (Client, Settings)
 
 type Person = (name: string, born: int)
 
-def db = surreal.at("http://localhost:8000", "nanyx_live", "people")
+def settings: Settings = (
+  url = "http://localhost:8000"
+  namespace = "nanyx_live"
+  database = "people"
+  level = #root
+  user = "root"
+  password = "root"
+)
 
-match surreal.signin(db, #root, "root", "wrong")
+match surreal.open(settings with (password = "wrong"))
   | #unauthorized(message) -> println("wrong password: {message}")
   | other -> println("{other}")
 
-match surreal.signin(db, #root, "root", "root")
-  | #some(c) ->
-    -- A namespace and a database must be defined before they are used.
-    println(
-      surreal.query(
-        c
-        "DEFINE NAMESPACE IF NOT EXISTS nanyx_live; DEFINE DATABASE IF NOT EXISTS people; REMOVE TABLE IF EXISTS person"
-        ()
-      )
-    )
-
-    println(
-      surreal.queryAs(
-        type list(Person)
-        c
-        "CREATE person:ada CONTENT $ada RETURN name, born; CREATE person:grace CONTENT $grace RETURN name, born"
-        (ada = (name = "Ada", born = 1815), grace = (name = "Grace", born = 1906))
-      )
-    )
-
-    println(
-      surreal.queryAs(type list(Person), c, "SELECT name, born FROM person ORDER BY born", ())
-    )
-
-    println(
-      surreal.queryAs(
-        type list(Person)
-        c
-        "UPDATE person:ada SET born = $born RETURN name, born"
-        (born = 1816)
-      )
-    )
-
-    println(surreal.queryAs(type list(Person), c, "DELETE person:grace RETURN BEFORE", ()))
-    println(surreal.queryAs(type int, c, "RETURN count(SELECT * FROM person)", ()))
-
-    -- One statement failing doesn't hide the others' results.
-    match surreal.query(c, "RETURN 1; THROW 'boom'; RETURN 2", ())
-      | #some(statements) -> (for statements | s -> println(s))
-      | e -> println("{e}")
-
-    -- In a transaction, a failure undoes what came before it.
-    match surreal.queryAs(
-      type int
-      c
-      "BEGIN; CREATE person:alan SET name = 'Alan', born = 1912; THROW 'undo'; COMMIT"
+def connected = surreal.connect(settings) {
+  -- A namespace and a database must be defined before they are used.
+  println(
+    surreal.query(
+      "DEFINE NAMESPACE IF NOT EXISTS nanyx_live; DEFINE DATABASE IF NOT EXISTS people; REMOVE TABLE IF EXISTS person"
       ()
     )
-      | #statementFailed(message) -> println("transaction failed: {message}")
-      | other -> println("{other}")
+  )
 
-    println(surreal.queryAs(type int, c, "RETURN count(SELECT * FROM person)", ()))
+  println(
+    surreal.queryAs(
+      type list(Person)
+      "CREATE person:ada CONTENT $ada RETURN name, born; CREATE person:grace CONTENT $grace RETURN name, born"
+      (ada = (name = "Ada", born = 1815), grace = (name = "Grace", born = 1906))
+    )
+  )
 
-    match surreal.query(c, "SELECT * FROM", ())
-      | #invalidQuery(_) -> println("invalid query")
-      | other -> println("{other}")
+  println(surreal.queryAs(type list(Person), "SELECT name, born FROM person ORDER BY born", ()))
 
-    println(surreal.queryAs(type list(int), c, "SELECT name FROM person", ()))
-    println(surreal.version(c))
-  | e -> println("{e}")
+  println(
+    surreal.queryAs(
+      type list(Person)
+      "UPDATE person:ada SET born = $born RETURN name, born"
+      (born = 1816)
+    )
+  )
+
+  println(surreal.queryAs(type list(Person), "DELETE person:grace RETURN BEFORE", ()))
+  println(surreal.queryAs(type int, "RETURN count(SELECT * FROM person)", ()))
+
+  -- One statement failing doesn't hide the others' results.
+  match surreal.query("RETURN 1; THROW 'boom'; RETURN 2", ())
+    | #some(statements) -> for statements | s -> println(s)
+    | e -> println("{e}")
+
+  -- In a transaction, a failure undoes what came before it.
+  match surreal.queryAs(
+    type int
+    "BEGIN; CREATE person:alan SET name = 'Alan', born = 1912; THROW 'undo'; COMMIT"
+    ()
+  )
+    | #statementFailed(message) -> println("transaction failed: {message}")
+    | other -> println("{other}")
+
+  println(surreal.queryAs(type int, "RETURN count(SELECT * FROM person)", ()))
+
+  match surreal.query("SELECT * FROM", ())
+    | #invalidQuery(_) -> println("invalid query")
+    | other -> println("{other}")
+
+  println(surreal.queryAs(type list(int), "SELECT name FROM person", ()))
+}
+
+if connected != ok then println("{connected}")
+println(surreal.version(surreal.at(settings.url, "nanyx_live", "people")))
